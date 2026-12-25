@@ -24,11 +24,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sanitizer: ${{ fromJSON(inputs.failure_probe != '' && inputs.failure_probe != 'none' && '["none"]' || '["none","address-undefined","thread"]') }}
+        sanitizer: ${{ fromJSON(inputs.failure_probe != '' && inputs.failure_probe != 'none' && '["none"]' || '["none","address-undefined"]') }}
     container:
       image: gcc:14.4.0@sha256:435c3cbc2ad1c25fbc1684c367808ff0ca2035a1bed56734a40165ab5cd7e3bd
-      # TSan's scoped setarch needs personality(2). No host sysctl is changed.
-      options: ${{ matrix.sanitizer == 'thread' && '--security-opt seccomp=unconfined' || '' }}
     defaults:
       run:
         shell: bash
@@ -38,7 +36,6 @@ jobs:
       FAILURE_PROBE: ${{ inputs.failure_probe || 'none' }}
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-      TSAN_OPTIONS: halt_on_error=1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,9 +62,7 @@ jobs:
           cat > build/ci-gate.sh <<'GATE'
           #!/usr/bin/env bash
           set -euo pipefail
-          runtime=()
-          if [[ "${SYNAPSE_SANITIZER}" == thread ]]; then runtime=(setarch x86_64 -R); fi
-          "${runtime[@]}" ctest --output-on-failure --no-tests=error "$@"
+          ctest --output-on-failure --no-tests=error "$@"
           GATE
           for family in unit schema consumer interop; do
             control="build/controls/${family}"
@@ -85,12 +80,7 @@ jobs:
       - name: Configure supported compiler and sanitizer runtime
         run: |
           set -euo pipefail
-          runtime=()
-          if [[ "$SYNAPSE_SANITIZER" == thread ]]; then
-            runtime=(setarch x86_64 -R)
-            "${runtime[@]}" true
-          fi
-          "${runtime[@]}" cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+          cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_PROJECT_synapse_mcp_INCLUDE="$PWD/cmake/Sanitizers.cmake" \
             -DSYNAPSE_SANITIZER="$SYNAPSE_SANITIZER" \
             -DSYNAPSE_MCP_BUILD_EXAMPLES=ON -DSYNAPSE_MCP_BUILD_TESTS=ON \
@@ -98,15 +88,11 @@ jobs:
       - name: Build native applications and tests
         run: |
           set -euo pipefail
-          runtime=()
-          if [[ "$SYNAPSE_SANITIZER" == thread ]]; then runtime=(setarch x86_64 -R); fi
-          "${runtime[@]}" cmake --build build/ci --parallel 2 2>&1 | tee build/ci/evidence/build.log
+          cmake --build build/ci --parallel 2 2>&1 | tee build/ci/evidence/build.log
       - name: Record actual standard library and verifier versions
         run: |
           set -euo pipefail
-          runtime=()
-          if [[ "$SYNAPSE_SANITIZER" == thread ]]; then runtime=(setarch x86_64 -R); fi
-          "${runtime[@]}" cmake -DSYNAPSE_RECORD_BUILD_DIR="$PWD/build/ci" \
+          cmake -DSYNAPSE_RECORD_BUILD_DIR="$PWD/build/ci" \
             -DSYNAPSE_ENVIRONMENT_PROBE="$PWD/build/ci/tests/synapse_interop_environment" \
             -P cmake/RecordEnvironment.cmake
           npm --version > build/ci/evidence/npm-version.txt
@@ -135,6 +121,256 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.sanitizer }}-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            build/ci/evidence/
+            build/ci/Testing/Temporary/
+            build/ci/CMakeFiles/CMakeConfigureLog.yaml
+
+  linux-thread:
+    name: Linux GCC 14.4 / thread
+    if: inputs.failure_probe == '' || inputs.failure_probe == 'none'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      SYNAPSE_CONTAINER_IMAGE: gcc:14.4.0@sha256:435c3cbc2ad1c25fbc1684c367808ff0ca2035a1bed56734a40165ab5cd7e3bd
+      SYNAPSE_SANITIZER: thread
+      FAILURE_PROBE: ${{ inputs.failure_probe || 'none' }}
+      TSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Install locked development verifiers
+        run: npm --prefix tests/interop ci --ignore-scripts
+      - name: Validate narrow seccomp profile before container launch
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          with open(".github/seccomp/tsan-personality.json", encoding="utf-8") as f:
+              profile = json.load(f)
+          assert profile.get("defaultAction") == "SCMP_ACT_ERRNO", "defaultAction must fail closed with EPERM"
+          assert profile.get("defaultErrnoRet") == 1, "defaultErrnoRet must be 1 (EPERM)"
+          pers_rules = [s for s in profile.get("syscalls", []) if "personality" in s.get("names", [])]
+          allowed_values = set()
+          for rule in pers_rules:
+              assert rule.get("action") == "SCMP_ACT_ALLOW"
+              args = rule.get("args") or []
+              assert len(args) == 1, f"personality rule must pin exactly 1 arg: {rule}"
+              arg = args[0]
+              assert arg.get("index") == 0 and arg.get("op") == "SCMP_CMP_EQ", f"unexpected arg match: {arg}"
+              allowed_values.add(arg.get("value"))
+          expected = {0, 8, 131072, 131080, 262144, 4294967295}
+          assert allowed_values == expected, f"unexpected personality allowlist: {sorted(allowed_values)}"
+          print(f"Validated narrow seccomp profile ({len(profile['syscalls'])} rules; personality allowlist={sorted(allowed_values)})")
+          PY
+      - name: Run TSan build and gates in pinned container with narrow seccomp
+        run: |
+          set -euo pipefail
+          SECCOMP_PROFILE="${GITHUB_WORKSPACE}/.github/seccomp/tsan-personality.json"
+          NODE_BIN="$(readlink -f "$(command -v node)")"
+          NODE_ROOT="$(dirname "$(dirname "$NODE_BIN")")"
+          test -x "${NODE_ROOT}/bin/node"
+          test -x "${NODE_ROOT}/bin/npm"
+
+          mkdir -p "${GITHUB_WORKSPACE}/build"
+          cat > "${GITHUB_WORKSPACE}/build/ci-tsan-run.sh" <<'CONTAINER_EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          cleanup() {
+            if [[ -d "${GITHUB_WORKSPACE}/build" ]]; then
+              chown -R "${HOST_UID}:${HOST_GID}" "${GITHUB_WORKSPACE}/build" || true
+            fi
+          }
+          trap cleanup EXIT
+
+          export PATH="/opt/synapse-node/bin:${PATH}"
+          mkdir -p build/ci/evidence
+
+          echo "::group::Provision build tools inside the pinned container"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          apt-get update < /dev/null
+          apt-get install --yes --no-install-recommends cmake ninja-build ca-certificates util-linux < /dev/null
+          test "$(g++ -dumpfullversion)" = '14.4.0'
+          test "$(node --version)" = 'v24.22.1'
+          echo "::endgroup::"
+
+          echo "::group::Verify narrow seccomp enforcement (positive and negative controls)"
+          cat > build/ci/seccomp-verify.c <<'SECCOMP_C'
+          #define _GNU_SOURCE
+          #include <errno.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <sys/syscall.h>
+          #include <unistd.h>
+
+          int main(int argc, char **argv) {
+              int expect_no_rand = (argc > 1 && strcmp(argv[1], "--expect-addr-no-randomize") == 0);
+              FILE *f = fopen("/proc/self/status", "r");
+              if (!f) { perror("fopen /proc/self/status"); return 1; }
+              int seccomp_mode = -1, no_new_privs = -1;
+              char line[256];
+              while (fgets(line, sizeof(line), f)) {
+                  if (strncmp(line, "Seccomp:\t", 9) == 0) sscanf(line + 9, "%d", &seccomp_mode);
+                  if (strncmp(line, "NoNewPrivs:\t", 12) == 0) sscanf(line + 12, "%d", &no_new_privs);
+              }
+              fclose(f);
+              printf("Seccomp=%d NoNewPrivs=%d\n", seccomp_mode, no_new_privs);
+              if (seccomp_mode != 2) {
+                  fprintf(stderr, "FAIL: expected Seccomp=2 (filter mode), got %d\n", seccomp_mode);
+                  return 2;
+              }
+              if (no_new_privs != 1) {
+                  fprintf(stderr, "FAIL: expected NoNewPrivs=1, got %d\n", no_new_privs);
+                  return 3;
+              }
+
+              // Negative control 1: disallowed personality READ_IMPLIES_EXEC (0x0400000) -> EPERM.
+              errno = 0;
+              long r1 = syscall(SYS_personality, 0x0400000UL);
+              printf("neg_personality_0x400000: ret=%ld errno=%d\n", r1, errno);
+              if (r1 != -1 || errno != EPERM) {
+                  fprintf(stderr, "FAIL: personality(0x400000) was not blocked with EPERM\n");
+                  return 4;
+              }
+
+              // Negative control 2: bitmask combination ADDR_NO_RANDOMIZE | READ_IMPLIES_EXEC (0x0440000) -> EPERM.
+              errno = 0;
+              long r2 = syscall(SYS_personality, 0x0440000UL);
+              printf("neg_personality_0x440000: ret=%ld errno=%d\n", r2, errno);
+              if (r2 != -1 || errno != EPERM) {
+                  fprintf(stderr, "FAIL: personality(0x440000) was not blocked with EPERM\n");
+                  return 5;
+              }
+
+              // Negative control 3: Docker-default-blocked syscall (SYS_keyctl) -> EPERM.
+              errno = 0;
+              long r3 = syscall(SYS_keyctl, 0L, -4L, 0L, 0L, 0L);
+              printf("neg_keyctl: ret=%ld errno=%d\n", r3, errno);
+              if (r3 != -1 || errno != EPERM) {
+                  fprintf(stderr, "FAIL: blocked syscall SYS_keyctl did not fail with EPERM\n");
+                  return 6;
+              }
+
+              // Query active personality (0xffffffff is allowed by Docker default profile).
+              errno = 0;
+              long cur = syscall(SYS_personality, 0xffffffffUL);
+              printf("current_personality=0x%lx\n", (unsigned long)cur);
+              if (cur < 0) {
+                  fprintf(stderr, "FAIL: personality query failed with errno=%d\n", errno);
+                  return 7;
+              }
+              if (expect_no_rand && ((unsigned long)cur != 0x40000UL)) {
+                  fprintf(stderr, "FAIL: expected personality 0x40000 under setarch -R, got 0x%lx\n", (unsigned long)cur);
+                  return 8;
+              }
+              return 0;
+          }
+          SECCOMP_C
+          gcc -O2 -Wall -Wextra -Werror build/ci/seccomp-verify.c -o build/ci/seccomp-verify
+          {
+            echo "=== default process under narrow seccomp ==="
+            ./build/ci/seccomp-verify
+            echo "=== positive control: setarch x86_64 -R true ==="
+            setarch x86_64 -R true
+            echo "setarch_true_exit=0"
+            echo "=== positive control: setarch x86_64 -R seccomp-verify ==="
+            setarch x86_64 -R ./build/ci/seccomp-verify --expect-addr-no-randomize
+          } 2>&1 | tee build/ci/evidence/seccomp-verify.log
+          echo "::endgroup::"
+
+          echo "::group::Prepare test gate and observed negative controls"
+          cat > build/ci-gate.sh <<'GATE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          setarch x86_64 -R ctest --output-on-failure --no-tests=error "$@"
+          GATE
+          for family in unit schema consumer interop; do
+            control="build/controls/${family}"
+            mkdir -p "$control"
+            printf 'add_test(synapse.M1.%s.control "%s" -E false)\n' "$family" "$(command -v cmake)" > "$control/CTestTestfile.cmake"
+            if bash build/ci-gate.sh --test-dir "$control" > "build/ci/evidence/control-${family}.log" 2>&1; then
+              echo "Gate accepted a failing ${family} case" >&2
+              exit 1
+            fi
+            grep -q '0% tests passed, 1 tests failed' "build/ci/evidence/control-${family}.log"
+          done
+          mkdir -p build/controls/pass
+          printf 'add_test(control "%s" -E true)\n' "$(command -v cmake)" > build/controls/pass/CTestTestfile.cmake
+          bash build/ci-gate.sh --test-dir build/controls/pass > build/ci/evidence/control-pass.log 2>&1
+          echo "::endgroup::"
+
+          echo "::group::Configure supported compiler and sanitizer runtime"
+          setarch x86_64 -R cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_PROJECT_synapse_mcp_INCLUDE="$PWD/cmake/Sanitizers.cmake" \
+            -DSYNAPSE_SANITIZER="$SYNAPSE_SANITIZER" \
+            -DSYNAPSE_MCP_BUILD_EXAMPLES=ON -DSYNAPSE_MCP_BUILD_TESTS=ON \
+            -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=ON 2>&1 | tee build/ci/evidence/configure.log
+          echo "::endgroup::"
+
+          echo "::group::Build native applications and tests"
+          setarch x86_64 -R cmake --build build/ci --parallel 2 2>&1 | tee build/ci/evidence/build.log
+          echo "::endgroup::"
+
+          echo "::group::Record actual standard library and verifier versions"
+          setarch x86_64 -R cmake -DSYNAPSE_RECORD_BUILD_DIR="$PWD/build/ci" \
+            -DSYNAPSE_ENVIRONMENT_PROBE="$PWD/build/ci/tests/synapse_interop_environment" \
+            -P cmake/RecordEnvironment.cmake
+          npm --version > build/ci/evidence/npm-version.txt
+          echo "::endgroup::"
+
+          echo "::group::Run unit, schema, consumer, process and official SDK gates"
+          for family in unit schema consumer process interop; do
+            case "$family" in
+              unit) filter=(-E '^synapse\.(schema\.|M1\.(schema|consumer|process|interop)\.)') ;;
+              schema) filter=(-R '^synapse\.(schema\.|M1\.schema\.)') ;;
+              *) filter=(-R "^synapse\\.M1\\.${family}\\.") ;;
+            esac
+            bash build/ci-gate.sh --test-dir build/ci "${filter[@]}" \
+              --output-log "$PWD/build/ci/evidence/ctest-${family}.log"
+          done
+          echo "::endgroup::"
+          CONTAINER_EOF
+
+          DOCKER_ARGS=(
+            --rm
+            --security-opt "seccomp=${SECCOMP_PROFILE}"
+            --security-opt "no-new-privileges:true"
+            -v "${GITHUB_WORKSPACE}:${GITHUB_WORKSPACE}"
+            -v "${NODE_ROOT}:/opt/synapse-node:ro"
+            -w "${GITHUB_WORKSPACE}"
+            -e "HOST_UID=$(id -u)"
+            -e "HOST_GID=$(id -g)"
+            -e "DEBIAN_FRONTEND=noninteractive"
+            -e "GITHUB_WORKSPACE=${GITHUB_WORKSPACE}"
+            -e "GITHUB_RUN_ID=${GITHUB_RUN_ID}"
+            -e "GITHUB_RUN_ATTEMPT=${GITHUB_RUN_ATTEMPT}"
+            -e "GITHUB_SHA=${GITHUB_SHA}"
+            -e "ImageOS=${ImageOS:-}"
+            -e "ImageVersion=${ImageVersion:-}"
+            -e "RUNNER_OS=${RUNNER_OS:-}"
+            -e "RUNNER_ARCH=${RUNNER_ARCH:-}"
+            -e "SYNAPSE_CONTAINER_IMAGE=${SYNAPSE_CONTAINER_IMAGE}"
+            -e "SYNAPSE_SANITIZER=${SYNAPSE_SANITIZER}"
+            -e "FAILURE_PROBE=${FAILURE_PROBE}"
+            -e "TSAN_OPTIONS=${TSAN_OPTIONS}"
+          )
+          docker run "${DOCKER_ARGS[@]}" gcc:14.4.0@sha256:435c3cbc2ad1c25fbc1684c367808ff0ca2035a1bed56734a40165ab5cd7e3bd bash "${GITHUB_WORKSPACE}/build/ci-tsan-run.sh" < /dev/null
+      - name: Retain bounded evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-thread-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
           retention-days: 14
           path: |
