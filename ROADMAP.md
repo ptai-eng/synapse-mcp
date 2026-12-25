@@ -17,7 +17,7 @@ Lộ trình đã qua 2 vòng rà soát phản biện chéo mô hình và bám ch
 | Phiên bản | Trọng tâm | ADR | Breaking API? | Cỡ | Trạng thái | Tag / Evidence |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | **`v0.3.0`** | M1 Native Stdio Foundation (`2025-11-25`) | `001`–`004` | *(M1 baseline)* | — | **Done** (2026-10-30) | `v0.3.0` (`eb28240`), [release](docs/releases/v0.3.0.md) |
-| **`v0.3.1`** | Core Correctness Patch (0 Hz idle, callback stack, CRLF, schema pointers, cursor `-32602`, deprecate v0.2) | *(ADR-002)* | Không | S | **Verified Locally** *(pending hosted CI & tag)* | [release notes](docs/releases/v0.3.1.md) |
+| **`v0.3.1`** | Core Correctness Patch (0 Hz idle, callback stack, CRLF, schema pointers, cursor `-32602`, deprecate v0.2) | *(ADR-002)* | Không | S | **Done** (2026-12-25) | `v0.3.1` (`507c764`), [release](docs/releases/v0.3.1.md), [CI](https://github.com/ptai-eng/synapse-mcp/actions/runs/51801950027) |
 | **`v0.3.2`** | CI Hardening (TSan seccomp profile hẹp) | — | Không | S | Planned | — |
 | **`v0.4.0`** | Packaging (`find_package`, offline), Linux Clang + Release (+ macOS probe), Shift-Left Security, Policies, `schema_catalog` | `ADR-005` | Rất nhỏ *(không install experimental)* | M | Planned | — |
 | **`v0.5.0`** | Rich MCP `2025-11-25` Static Surface (`outputSchema`, rich content, icons, `request_context` v2, RFC 6570, `completion`, static pagination) | `ADR-006` | Nhẹ *(mở rộng result/context)* | M–L | Planned | — |
