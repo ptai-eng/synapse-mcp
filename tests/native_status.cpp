@@ -38,14 +38,14 @@ TEST_CASE("M1.reference.real_state", "[M1][reference]") {
         return std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(clock_ms.load());
     });
     reference_transport transport;
-    CHECK(synapse::server::server_info{}.version == "0.3.1");
-    synapse::server server(transport, {"native-status", "0.3.1"});
+    CHECK(synapse::server::server_info{}.version == "0.3.2");
+    synapse::server server(transport, {"native-status", "0.3.2"});
     REQUIRE(register_native_status(server, state));
     REQUIRE(server.start());
     auto initialized = transport.request(0, "initialize", {{"protocolVersion", "2025-11-25"},
         {"capabilities", json::object()}, {"clientInfo", {{"name", "test"}, {"version", "1"}}}});
     REQUIRE(initialized.at("result").at("serverInfo").at("name") == "native-status");
-    REQUIRE(initialized.at("result").at("serverInfo").at("version") == "0.3.1");
+    REQUIRE(initialized.at("result").at("serverInfo").at("version") == "0.3.2");
     transport.message({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}});
     clock_ms = 1234;
     auto tool = transport.request(1, "tools/call", {{"name", "app.status"}, {"arguments", json::object()}});
