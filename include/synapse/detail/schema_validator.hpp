@@ -10,6 +10,7 @@
 #endif
 
 #include <cmath>
+#include <cstddef>
 #include <expected>
 #include <map>
 #include <memory>
@@ -207,7 +208,9 @@ public:
         return json::null();
     }
 };
+inline constexpr std::size_t max_diagnostic_pointer_bytes = 256;
 inline std::string diagnostic_pointer(std::string pointer) {
+    if (pointer.size() > max_diagnostic_pointer_bytes) return {};
     if (!pointer.empty() && pointer.front() != '/') return {};
     for (const unsigned char ch : pointer) if (ch < 0x20 || ch == 0x7f) return {};
     return pointer;

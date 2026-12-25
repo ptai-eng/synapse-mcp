@@ -57,6 +57,39 @@ TEST_CASE("M1.resources.text_snapshot", "[M1][resources]") {
  s.stop(); REQUIRE(s.wait());
 }
 
+TEST_CASE("M1.resources.list_rejects_cursor", "[M1][resources]") {
+ transport t; synapse::server s(t);
+ auto handler=[&](const synapse::request_context&) -> std::expected<synapse::resource_result,synapse::handler_error> {
+  return synapse::resource_result{"ok"};
+ };
+ REQUIRE(s.register_resource({"app://status","Status","",std::nullopt},handler));
+ REQUIRE(s.start()); t.ready();
+
+ // Missing params and empty params object continue to succeed.
+ int id = 100;
+ for (const char* method : {"resources/list", "resources/templates/list"}) {
+  t.message({{"jsonrpc","2.0"},{"id",id++},{"method",method}});
+  std::unique_lock l(t.mutex);
+  REQUIRE(t.changed.wait_for(l, std::chrono::seconds(3), [&]{ return !t.output.empty(); }));
+  auto absent = t.output.front(); t.output.erase(t.output.begin());
+  l.unlock();
+  REQUIRE(absent.contains("result"));
+  CHECK_FALSE(absent.contains("error"));
+
+  auto empty_obj = t.request(id++, method, json::object());
+  REQUIRE(empty_obj.contains("result"));
+  CHECK_FALSE(empty_obj.contains("error"));
+
+  for (const auto& cursor : std::vector<json>{"unknown", "", nullptr, 42, true, json::object(), json::array()}) {
+   INFO(method << " cursor=" << cursor.dump());
+   auto rejected = t.request(id++, method, {{"cursor", cursor}});
+   CHECK(rejected.contains("error"));
+   if (rejected.contains("error")) CHECK(rejected["error"]["code"] == -32602);
+  }
+ }
+ s.stop(); REQUIRE(s.wait());
+}
+
 TEST_CASE("M1.resources.uri_syntax", "[M1][resources]") {
  transport t; std::atomic<int> calls{0}; synapse::server s(t);
  auto handler=[&](const synapse::request_context&) -> std::expected<synapse::resource_result,synapse::handler_error> {

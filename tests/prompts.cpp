@@ -106,3 +106,34 @@ TEST_CASE("M1.prompts.text_messages", "[M1][prompts]") {
     CHECK_FALSE(wrong_thread);
     server.stop(); REQUIRE(server.wait());
 }
+
+TEST_CASE("M1.prompts.list_rejects_cursor", "[M1][prompts]") {
+    prompt_transport transport;
+    synapse::server server(transport);
+    REQUIRE(server.register_prompt({"review", "Review code", {}},
+        [](const std::map<std::string, std::string>&, const synapse::request_context&)
+            -> std::expected<synapse::prompt_result, synapse::handler_error> {
+            return synapse::prompt_result{{{synapse::prompt_role::user, "ok"}}, std::nullopt};
+        }));
+    REQUIRE(server.start());
+    transport.ready();
+
+    // Missing params and empty params object continue to succeed.
+    transport.message({{"jsonrpc", "2.0"}, {"id", 100}, {"method", "prompts/list"}});
+    const auto absent = transport.next();
+    REQUIRE(absent.contains("result"));
+    CHECK_FALSE(absent.contains("error"));
+
+    const auto empty_obj = transport.request(101, "prompts/list", json::object());
+    REQUIRE(empty_obj.contains("result"));
+    CHECK_FALSE(empty_obj.contains("error"));
+
+    int id = 102;
+    for (const auto& cursor : std::vector<json>{"unknown", "", nullptr, 42, true, json::object(), json::array()}) {
+        INFO("prompts/list cursor=" << cursor.dump());
+        const auto rejected = transport.request(id++, "prompts/list", {{"cursor", cursor}});
+        CHECK(rejected.contains("error"));
+        if (rejected.contains("error")) CHECK(rejected.at("error").at("code") == -32602);
+    }
+    server.stop(); REQUIRE(server.wait());
+}

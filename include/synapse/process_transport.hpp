@@ -21,7 +21,7 @@
 
 namespace synapse {
 
-class process_transport {
+class [[deprecated("Experimental v0.2 API with known defects; excluded from M1 support. See docs/migration/v0.2-to-m1.md")]] process_transport {
 public:
     using message_callback = std::function<void(const nlohmann::json&)>;
 

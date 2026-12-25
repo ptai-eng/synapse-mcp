@@ -435,7 +435,7 @@ private:
     response application(const request& req, const request_context& context) {
         response reply; reply.id = req.id;
         if (req.method == "tools/list") {
-            if (req.params && (!req.params->is_object() || (req.params->contains("cursor") && !(*req.params)["cursor"].is_string())))
+            if (req.params && (!req.params->is_object() || req.params->contains("cursor")))
                 return failure(req.id, error_code::invalid_params, "Invalid tool parameters");
             auto list = nlohmann::json::array();
             for (const auto& [name, item] : tools_) list.push_back(item.descriptor);
@@ -461,7 +461,16 @@ private:
             if (!valid) {
                 if (valid.error().kind != detail::validation_failure_kind::instance_mismatch)
                     return failure(req.id, error_code::internal_error, "Internal error");
-                auto text = policy_.filter(req.method, "Tool arguments do not match schema", context);
+                std::string message = "Tool arguments do not match schema";
+                const auto& instance_pointer = valid.error().instance_pointer;
+                const auto& schema_pointer = valid.error().schema_pointer;
+                if (!instance_pointer.empty() && !schema_pointer.empty())
+                    message += " (instance: " + instance_pointer + ", schema: " + schema_pointer + ")";
+                else if (!instance_pointer.empty())
+                    message += " (instance: " + instance_pointer + ")";
+                else if (!schema_pointer.empty())
+                    message += " (schema: " + schema_pointer + ")";
+                auto text = policy_.filter(req.method, message, context);
                 if (!text) return tool_failure(req.id);
                 reply.result = nlohmann::json{{"content", nlohmann::json::array({{{"type", "text"}, {"text", std::move(*text)}}})}, {"isError", true}};
                 return reply;
@@ -473,7 +482,7 @@ private:
             reply.result = nlohmann::json{{"content", nlohmann::json::array({{{"type", "text"}, {"text", std::move(*filtered)}}})}};
             if (!result) (*reply.result)["isError"] = true;
         } else if (req.method == "prompts/list") {
-            if (req.params && (!req.params->is_object() || (req.params->contains("cursor") && !(*req.params)["cursor"].is_string())))
+            if (req.params && (!req.params->is_object() || req.params->contains("cursor")))
                 return failure(req.id, error_code::invalid_params, "Invalid prompt parameters");
             auto list = nlohmann::json::array();
             for (const auto& [name, item] : prompts_) list.push_back(item.descriptor);
@@ -514,11 +523,11 @@ private:
                 (*reply.result)["description"] = std::move(*description);
             }
         } else if (req.method == "resources/templates/list") {
-            if (req.params && (!req.params->is_object() || (req.params->contains("cursor") && !(*req.params)["cursor"].is_string())))
+            if (req.params && (!req.params->is_object() || req.params->contains("cursor")))
                 return failure(req.id, error_code::invalid_params, "Invalid resource parameters");
             reply.result = nlohmann::json{{"resourceTemplates", nlohmann::json::array()}};
         } else if (req.method == "resources/list") {
-            if (req.params && (!req.params->is_object() || (req.params->contains("cursor") && !(*req.params)["cursor"].is_string())))
+            if (req.params && (!req.params->is_object() || req.params->contains("cursor")))
                 return failure(req.id, error_code::invalid_params, "Invalid resource parameters");
             auto list = nlohmann::json::array();
             for (const auto& [uri, item] : resources_) list.push_back(item.descriptor);

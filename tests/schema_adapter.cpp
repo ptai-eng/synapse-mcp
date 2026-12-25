@@ -179,6 +179,92 @@ TEST_CASE("M1.schema.registration_and_validation", "[M1][schema][adapter]") {
     }
 }
 
+TEST_CASE("M1.schema.diagnostic_pointer_bounds", "[M1][schema][adapter]") {
+    SECTION("diagnostic_pointer enforces 256-byte limit and control-char hygiene") {
+        CHECK(schema_backend::diagnostic_pointer("").empty());
+        CHECK(schema_backend::diagnostic_pointer("/value") == "/value");
+        CHECK(schema_backend::diagnostic_pointer("/a ~") == "/a ~");
+        CHECK(schema_backend::diagnostic_pointer("value").empty());
+
+        const std::string exact_256 = "/" + std::string(255, 'a');
+        REQUIRE(exact_256.size() == 256);
+        CHECK(schema_backend::diagnostic_pointer(exact_256) == exact_256);
+
+        const std::string over_257 = "/" + std::string(256, 'a');
+        REQUIRE(over_257.size() == 257);
+        CHECK(schema_backend::diagnostic_pointer(over_257).empty());
+
+        // Multi-byte UTF-8: retained at 256 bytes, dropped completely above 256 bytes (never truncated mid-codepoint).
+        std::string utf8_256 = "/";
+        for (int i = 0; i < 85; ++i) utf8_256 += "\xe4\xb8\xad";
+        REQUIRE(utf8_256.size() == 256);
+        CHECK(schema_backend::diagnostic_pointer(utf8_256) == utf8_256);
+        CHECK(schema_backend::diagnostic_pointer(utf8_256 + "x").empty());
+        CHECK(schema_backend::diagnostic_pointer(utf8_256 + "\xe4\xb8\xad").empty());
+
+        for (const std::string bad : {
+                std::string("/a\0b", 4),
+                std::string("/a\tb"),
+                std::string("/a\nb"),
+                std::string("/a\rb"),
+                std::string("/a\x1b""b"),
+                std::string("/a\x1f""b"),
+                std::string("/a\x7f""b")}) {
+            CHECK(schema_backend::diagnostic_pointer(bad).empty());
+        }
+    }
+    SECTION("validate retains pointers at 256 bytes and drops oversized or control-char pointers") {
+        const std::string key_255(255, 'k');
+        const std::string key_256(256, 'k');
+        auto additional = compile_schema(json{{"type", "object"}, {"additionalProperties", false}}, {});
+        REQUIRE(additional);
+
+        auto exact = additional->validate(json{{key_255, "SECRET"}});
+        REQUIRE_FALSE(exact);
+        CHECK(exact.error().kind == validation_failure_kind::instance_mismatch);
+        CHECK(exact.error().instance_pointer == "/" + key_255);
+        CHECK(exact.error().instance_pointer.size() == 256);
+        CHECK(exact.error().schema_pointer == "/additionalProperties");
+
+        auto oversized = additional->validate(json{{key_256, "SECRET"}});
+        REQUIRE_FALSE(oversized);
+        CHECK(oversized.error().kind == validation_failure_kind::instance_mismatch);
+        CHECK(oversized.error().instance_pointer.empty());
+        CHECK(oversized.error().schema_pointer == "/additionalProperties");
+
+        // Schema pointer boundary: "/properties/" (12) + key + "/type" (5) = 17 + key.size()
+        const std::string key_239(239, 'p');
+        const std::string key_240(240, 'p');
+        auto schema_exact = compile_schema(json{{"type", "object"}, {"properties", {{key_239, {{"type", "integer"}}}}}}, {});
+        REQUIRE(schema_exact);
+        auto exact_sp = schema_exact->validate(json{{key_239, "SECRET"}});
+        REQUIRE_FALSE(exact_sp);
+        CHECK(exact_sp.error().instance_pointer == "/" + key_239);
+        CHECK(exact_sp.error().schema_pointer == "/properties/" + key_239 + "/type");
+        CHECK(exact_sp.error().schema_pointer.size() == 256);
+
+        auto schema_over = compile_schema(json{{"type", "object"}, {"properties", {{key_240, {{"type", "integer"}}}}}}, {});
+        REQUIRE(schema_over);
+        auto over_sp = schema_over->validate(json{{key_240, "SECRET"}});
+        REQUIRE_FALSE(over_sp);
+        CHECK(over_sp.error().instance_pointer == "/" + key_240);
+        CHECK(over_sp.error().schema_pointer.empty());
+
+        auto both_over = compile_schema(json{{"type", "object"}, {"properties", {{key_256, {{"type", "integer"}}}}}}, {});
+        REQUIRE(both_over);
+        auto over_both = both_over->validate(json{{key_256, "SECRET"}});
+        REQUIRE_FALSE(over_both);
+        CHECK(over_both.error().instance_pointer.empty());
+        CHECK(over_both.error().schema_pointer.empty());
+
+        const std::string ctrl_key = std::string("bad\x1bkey");
+        auto ctrl = additional->validate(json{{ctrl_key, "SECRET"}});
+        REQUIRE_FALSE(ctrl);
+        CHECK(ctrl.error().instance_pointer.empty());
+        CHECK(ctrl.error().schema_pointer == "/additionalProperties");
+    }
+}
+
 
 TEST_CASE("M1.schema.unicode_evaluation", "[M1][schema][adapter]") {
     const std::string greek = "\xcf\x80", cjk = "\xe4\xb8\xad", supplementary = "\xf0\x90\x90\x80";

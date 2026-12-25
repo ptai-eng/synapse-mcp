@@ -7,7 +7,7 @@
 
 namespace synapse {
 
-class sse_transport {
+class [[deprecated("Experimental v0.2 API with known defects; excluded from M1 support. See docs/migration/v0.2-to-m1.md")]] sse_transport {
 public:
     using write_callback = std::function<void(const std::string&)>;
     using message_callback = std::function<void(const nlohmann::json&)>;

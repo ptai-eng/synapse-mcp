@@ -13,7 +13,12 @@
 
 namespace synapse {
 
-class client {
+// Experimental v0.2 client API; excluded from M1 support.
+// Known defect: send_request() keys pending promises by int64_t (starting at 1),
+// whereas protocol.hpp deserializes non-negative integer response IDs as uint64_t,
+// so handle_message() (checking std::holds_alternative<int64_t>) silently drops
+// responses and returned futures hang indefinitely.
+class [[deprecated("Experimental v0.2 API with known defects; excluded from M1 support. See docs/migration/v0.2-to-m1.md")]] client {
 public:
     using message_callback = std::function<void(const nlohmann::json&)>;
     using send_callback = std::function<void(const nlohmann::json&)>;
