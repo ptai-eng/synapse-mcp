@@ -18,7 +18,7 @@ Lộ trình đã qua 2 vòng rà soát phản biện chéo mô hình và bám ch
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | **`v0.3.0`** | M1 Native Stdio Foundation (`2025-11-25`) | `001`–`004` | *(M1 baseline)* | — | **Done** (2026-10-30) | `v0.3.0` (`eb28240`), [release](docs/releases/v0.3.0.md) |
 | **`v0.3.1`** | Core Correctness Patch (0 Hz idle, callback stack, CRLF, schema pointers, cursor `-32602`, deprecate v0.2) | *(ADR-002)* | Không | S | **Done** (2026-12-25) | `v0.3.1` (`507c764`), [release](docs/releases/v0.3.1.md), [CI](https://github.com/ptai-eng/synapse-mcp/actions/runs/51801950027) |
-| **`v0.3.2`** | CI Hardening (TSan seccomp profile hẹp) | — | Không | S | **In Progress** | [release prep](docs/releases/v0.3.2.md), [PE5 update](docs/security/skillspector-2026-10-29.md) |
+| **`v0.3.2`** | CI Hardening (TSan seccomp profile hẹp) | — | Không | S | **Done** (2026-12-25) | `v0.3.2` (`7b2cfb8`), [release](docs/releases/v0.3.2.md), [CI](https://github.com/ptai-eng/synapse-mcp/actions/runs/51808424414) |
 | **`v0.4.0`** | Packaging (`find_package`, offline), Linux Clang + Release (+ macOS probe), Shift-Left Security, Policies, `schema_catalog` | `ADR-005` | Rất nhỏ *(không install experimental)* | M | Planned | — |
 | **`v0.5.0`** | Rich MCP `2025-11-25` Static Surface (`outputSchema`, rich content, icons, `request_context` v2, RFC 6570, `completion`, static pagination) | `ADR-006` | Nhẹ *(mở rộng result/context)* | M–L | Planned | — |
 | **`v0.6.0`** | Server Notifications & Dynamic Capabilities (`progress`, `logging/setLevel`, snapshot-swap `list_changed`, `resources/subscribe` + era mapping) | `ADR-007` | Nhẹ *(supersede frozen registry)* | M | Planned | — |
@@ -76,7 +76,7 @@ flowchart LR
 
 ### `v0.3.2` — CI Hardening *(S — 0 breaking change)*
 - Gỡ tùy chọn `seccomp=unconfined` trên job Linux TSan trong [ci.yml](.github/workflows/ci.yml), thay bằng seccomp profile hẹp [tsan-personality.json](.github/seccomp/tsan-personality.json) (dựa trên Moby/Docker default `seccomp/v0.3.0`, chỉ bổ sung `personality(2)` với `PER_LINUX | ADDR_NO_RANDOMIZE` = `0x40000` trên `amd64`), chạy container `gcc:14.4.0@sha256:...` kèm `--security-opt no-new-privileges:true` và kiểm tra cưỡng chế positive/negative trong container (`build/ci/seccomp-verify`).
-- **Exit gate (đang mở — chờ hosted CI & tag):** xác minh trực tiếp trên hosted GitHub Actions Linux TSan CI cùng ma trận 4 job, hoàn tất kiểm thử cục bộ tích hợp trên bản `0.3.2`, chốt trạng thái trong [skillspector-2026-10-29.md](docs/security/skillspector-2026-10-29.md) và [v0.3.2.md](docs/releases/v0.3.2.md) trước khi gắn tag.
+- **Exit gate (đã đạt 2026-12-25):** [CI run 51808424414](https://github.com/ptai-eng/synapse-mcp/actions/runs/51808424414) trên commit phát hành `7b2cfb8` đạt 4/4 job (gồm `Linux GCC 14.4 / thread` chạy Docker thật với `Seccomp=2`, `NoNewPrivs=1`, 3/3 negative control `EPERM`, `setarch x86_64 -R` đạt `0x40000`, 126/126 CTest pass); đã gắn tag `v0.3.2`, phát hành [GitHub Release](https://github.com/ptai-eng/synapse-mcp/releases/tag/v0.3.2) và chốt trạng thái trong [skillspector-2026-10-29.md](docs/security/skillspector-2026-10-29.md) cùng [v0.3.2.md](docs/releases/v0.3.2.md).
 
 ### `v0.4.0` — Packaging, Nền tảng, Shift-Left Security & Chính sách *(M — ADR-005)*
 - **CMake Packaging:** `install()` + `CMakePackageConfigHelpers` (`find_package(synapse_mcp CONFIG REQUIRED)`) + `FetchContent`. **Không cài đặt 3 header experimental v0.2.**
