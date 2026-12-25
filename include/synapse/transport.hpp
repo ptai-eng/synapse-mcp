@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#ifdef SYNAPSE_STDIO_TRANSPORT_TEST_HOOKS
+#include <atomic>
+#endif
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -23,6 +26,17 @@
 #include <nlohmann/json.hpp>
 
 namespace synapse {
+
+#ifdef SYNAPSE_STDIO_TRANSPORT_TEST_HOOKS
+namespace detail {
+struct stdio_transport_test_hook {
+    void (*invoke)(void*);
+    void* context;
+};
+inline std::atomic<stdio_transport_test_hook*> stdio_transport_before_join_wait{nullptr};
+struct stdio_transport_test_access;
+} // namespace detail
+#endif
 
 enum class close_reason { eof, requested_stop, io_error, protocol_limit };
 
@@ -133,6 +147,9 @@ public:
     }
 
 private:
+#ifdef SYNAPSE_STDIO_TRANSPORT_TEST_HOOKS
+    friend struct detail::stdio_transport_test_access;
+#endif
     class bounded_buffer : public std::streambuf {
         std::string bytes_;
         std::size_t limit_;
@@ -157,11 +174,20 @@ private:
         std::string take() { return std::move(bytes_); }
     };
     struct callback_scope {
-        stdio_transport* previous = active_;
-        explicit callback_scope(stdio_transport* transport) { active_ = transport; }
+        stdio_transport* owner;
+        callback_scope* previous;
+        explicit callback_scope(stdio_transport* value) noexcept : owner(value), previous(active_) { active_ = this; }
         ~callback_scope() { active_ = previous; }
+        callback_scope(const callback_scope&) = delete;
+        callback_scope& operator=(const callback_scope&) = delete;
+        static bool contains(const stdio_transport* value) noexcept {
+            for (auto* scope = active_; scope; scope = scope->previous) {
+                if (scope->owner == value) return true;
+            }
+            return false;
+        }
     };
-    inline static thread_local stdio_transport* active_ = nullptr;
+    inline static thread_local callback_scope* active_ = nullptr;
     detail::native_stdio_endpoint input_, output_;
     stdio_options options_;
     // Native endpoints remain alive until after both thread members are joined.
@@ -214,7 +240,7 @@ private:
     }
     std::expected<bool, sdk_error> join_until(
         std::optional<std::chrono::steady_clock::time_point> deadline) {
-        if (active_ == this) return failure(sdk_errc::invalid_state, "Cannot wait inside transport callback");
+        if (callback_scope::contains(this)) return failure(sdk_errc::invalid_state, "Cannot wait inside transport callback");
         std::unique_lock lock(mutex_);
         for (;;) {
             const auto now = std::chrono::steady_clock::now();
@@ -226,9 +252,18 @@ private:
             }
             if (reader_done_ && writer_done_ && close_done_) break;
             if (deadline && now >= *deadline) return false;
-            auto next = now + std::chrono::milliseconds(1);
-            if (deadline) next = (std::min)(next, *deadline);
-            changed_.wait_until(lock, next);
+#ifdef SYNAPSE_STDIO_TRANSPORT_TEST_HOOKS
+            if (auto* hook = detail::stdio_transport_before_join_wait.load()) hook->invoke(hook->context);
+#endif
+            if (!closing_) {
+                if (deadline) changed_.wait_until(lock, *deadline);
+                else changed_.wait(lock);
+            } else {
+                auto next = now + std::chrono::milliseconds(1);
+                if (now < flush_deadline_) next = (std::min)(next, flush_deadline_);
+                if (deadline) next = (std::min)(next, *deadline);
+                changed_.wait_until(lock, next);
+            }
         }
         lock.unlock();
         if (reader_.joinable()) reader_.join();
@@ -279,6 +314,15 @@ private:
     void read_loop() {
         std::array<char, 4096> bytes{};
         std::string line;
+        bool pending_cr = false;
+        auto append_byte = [&](char byte) {
+            if (line.size() == options_.max_frame_bytes) {
+                begin_close(close_reason::protocol_limit);
+                return false;
+            }
+            line.push_back(byte);
+            return true;
+        };
         while (!reader_stop_.stop_requested()) {
             auto count = io_->read_some(bytes, reader_stop_.get_token());
             if (!count) {
@@ -286,20 +330,30 @@ private:
                 return;
             }
             if (*count == 0) {
+                if (pending_cr) {
+                    if (!append_byte('\r')) return;
+                    pending_cr = false;
+                }
                 if (!line.empty() && !frame(line)) return;
                 begin_close(close_reason::eof);
                 return;
             }
             for (std::size_t i = 0; i < *count; ++i) {
                 if (reader_stop_.stop_requested()) return;
-                if (bytes[i] == '\n') {
+                const char ch = bytes[i];
+                if (ch == '\n') {
+                    pending_cr = false;
                     if (!frame(line)) return;
                     line.clear();
+                } else if (ch == '\r') {
+                    if (pending_cr && !append_byte('\r')) return;
+                    pending_cr = true;
                 } else {
-                    if (line.size() == options_.max_frame_bytes) {
-                        begin_close(close_reason::protocol_limit); return;
+                    if (pending_cr) {
+                        if (!append_byte('\r')) return;
+                        pending_cr = false;
                     }
-                    line.push_back(bytes[i]);
+                    if (!append_byte(ch)) return;
                 }
             }
         }

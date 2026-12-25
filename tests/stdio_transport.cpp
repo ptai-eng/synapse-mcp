@@ -1,3 +1,4 @@
+#define SYNAPSE_STDIO_TRANSPORT_TEST_HOOKS
 #ifdef _WIN32
 #define SYNAPSE_WINDOWS_STDIO_TEST_HOOKS
 #endif
@@ -439,4 +440,336 @@ TEST_CASE("M1.stdio.stop_does_not_run_close_callback", "[M1][stdio]") {
     CHECK(entered.load());
     // A deadline does not detach the callback or release its captured state.
     REQUIRE_FALSE(c.transport.wait_for(5ms).value());
+}
+
+namespace synapse::detail {
+struct stdio_transport_test_access {
+    template<class Fn>
+    static void in_callback_scope(stdio_transport& transport, Fn&& fn) {
+        stdio_transport::callback_scope scope(&transport);
+        std::forward<Fn>(fn)();
+    }
+};
+} // namespace synapse::detail
+
+namespace {
+struct join_wait_hook_guard {
+    synapse::detail::stdio_transport_test_hook hook;
+    explicit join_wait_hook_guard(void (*invoke)(void*), void* context) : hook{invoke, context} {
+        synapse::detail::stdio_transport_before_join_wait.store(&hook);
+    }
+    ~join_wait_hook_guard() {
+        synapse::detail::stdio_transport_before_join_wait.store(nullptr);
+    }
+    join_wait_hook_guard(const join_wait_hook_guard&) = delete;
+    join_wait_hook_guard& operator=(const join_wait_hook_guard&) = delete;
+};
+} // namespace
+
+TEST_CASE("M1.stdio.idle_wait_avoids_polling", "[M1][stdio]") {
+    SECTION("idle wait_for avoids polling") {
+        connection c;
+        REQUIRE(c.transport.start([](const auto&) {}));
+        std::atomic<int> iterations{0};
+        std::expected<bool, synapse::sdk_error> finished{false};
+        {
+            join_wait_hook_guard guard([](void* ctx) {
+                ++(*static_cast<std::atomic<int>*>(ctx));
+            }, &iterations);
+            finished = c.transport.wait_for(50ms);
+        }
+        c.transport.stop();
+        REQUIRE(c.transport.wait_for(1s).value());
+        REQUIRE(finished);
+        CHECK_FALSE(*finished);
+        CHECK(iterations.load() >= 1);
+        CHECK(iterations.load() <= 2);
+    }
+    SECTION("stop wakes unbounded wait promptly") {
+        struct wait_signal {
+            std::atomic<bool> signaled{false};
+            std::promise<void> entered;
+        } signal;
+        auto is_waiting = signal.entered.get_future();
+        join_wait_hook_guard guard([](void* ctx) {
+            auto& state = *static_cast<wait_signal*>(ctx);
+            if (!state.signaled.exchange(true)) state.entered.set_value();
+        }, &signal);
+        connection c;
+        REQUIRE(c.transport.start([](const auto&) {}));
+        std::expected<void, synapse::sdk_error> waited{};
+        std::thread waiter([&] { waited = c.transport.wait(); });
+        struct join_guard {
+            connection& conn;
+            std::thread& thread;
+            ~join_guard() {
+                conn.transport.stop();
+                if (thread.joinable()) thread.join();
+            }
+        } cleanup{c, waiter};
+        REQUIRE(is_waiting.wait_for(1s) == std::future_status::ready);
+        const auto before = std::chrono::steady_clock::now();
+        c.transport.stop();
+        waiter.join();
+        const auto elapsed = std::chrono::steady_clock::now() - before;
+        REQUIRE(waited);
+        CHECK(elapsed < 250ms);
+    }
+    SECTION("stdin EOF wakes unbounded wait promptly") {
+        struct wait_signal {
+            std::atomic<bool> signaled{false};
+            std::promise<void> entered;
+        } signal;
+        auto is_waiting = signal.entered.get_future();
+        join_wait_hook_guard guard([](void* ctx) {
+            auto& state = *static_cast<wait_signal*>(ctx);
+            if (!state.signaled.exchange(true)) state.entered.set_value();
+        }, &signal);
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::io_error};
+        connection c;
+        REQUIRE(c.transport.start([](const auto&) {}, [&](auto why) { reason = why; }));
+        std::expected<void, synapse::sdk_error> waited{};
+        std::thread waiter([&] { waited = c.transport.wait(); });
+        struct join_guard {
+            connection& conn;
+            std::thread& thread;
+            ~join_guard() {
+                conn.transport.stop();
+                if (thread.joinable()) thread.join();
+            }
+        } cleanup{c, waiter};
+        REQUIRE(is_waiting.wait_for(1s) == std::future_status::ready);
+        const auto before = std::chrono::steady_clock::now();
+        pipe_pair::close(c.input.writer);
+        waiter.join();
+        const auto elapsed = std::chrono::steady_clock::now() - before;
+        REQUIRE(waited);
+        CHECK(elapsed < 250ms);
+        CHECK(reason == synapse::close_reason::eof);
+    }
+}
+
+TEST_CASE("M1.stdio.nested_callback_wait_checks_stack", "[M1][stdio]") {
+    std::atomic<bool> callback_ran{false};
+    std::expected<bool, synapse::sdk_error> nested_a{true};
+    std::expected<bool, synapse::sdk_error> nested_b{true};
+    std::expected<void, synapse::sdk_error> independent_c{};
+    std::expected<bool, synapse::sdk_error> outer_a_after{true};
+    std::expected<bool, synapse::sdk_error> independent_b_after{false};
+    connection a, b, c;
+    struct ordered_cleanup {
+        connection& a;
+        connection& b;
+        connection& c;
+        ~ordered_cleanup() noexcept {
+            a.transport.stop(); (void)a.transport.wait();
+            b.transport.stop(); (void)b.transport.wait();
+            c.transport.stop(); (void)c.transport.wait();
+        }
+    } cleanup{a, b, c};
+    c.transport.stop();
+    REQUIRE(b.transport.start([](const auto&) {}));
+    REQUIRE(a.transport.start([&](const auto&) {
+        synapse::detail::stdio_transport_test_access::in_callback_scope(b.transport, [&] {
+            nested_a = a.transport.wait_for(0ms);
+            nested_b = b.transport.wait_for(0ms);
+            independent_c = c.transport.wait();
+        });
+        outer_a_after = a.transport.wait_for(0ms);
+        b.transport.stop();
+        independent_b_after = b.transport.wait_for(1s);
+        a.transport.stop();
+        callback_ran = true;
+    }));
+    a.input.write("{}\n");
+    REQUIRE(a.transport.wait_for(1s).value());
+    REQUIRE(b.transport.wait_for(1s).value());
+    REQUIRE(callback_ran.load());
+    REQUIRE_FALSE(nested_a.has_value());
+    CHECK(nested_a.error().code == synapse::sdk_errc::invalid_state);
+    REQUIRE_FALSE(nested_b.has_value());
+    CHECK(nested_b.error().code == synapse::sdk_errc::invalid_state);
+    CHECK(independent_c.has_value());
+    REQUIRE_FALSE(outer_a_after.has_value());
+    CHECK(outer_a_after.error().code == synapse::sdk_errc::invalid_state);
+    REQUIRE(independent_b_after.has_value());
+    CHECK(*independent_b_after);
+}
+
+TEST_CASE("M1.stdio.crlf_framing_and_limits", "[M1][stdio]") {
+    const std::string parse_error =
+        "{\"error\":{\"code\":-32700,\"message\":\"Parse error\"},\"id\":null,\"jsonrpc\":\"2.0\"}\n";
+
+    SECTION("empty CRLF line emits neither message nor parse error") {
+        std::vector<nlohmann::json> messages;
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::io_error};
+        connection c;
+        REQUIRE(c.transport.start([&](const nlohmann::json& j) { messages.push_back(j); },
+            [&](auto why) { reason = why; }));
+        c.input.write("\r\n");
+        c.input.write("\r");
+        std::this_thread::sleep_for(5ms);
+        c.input.write("\n");
+        c.input.write("{\"ok\":1}\r\n");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(reason == synapse::close_reason::eof);
+        REQUIRE(messages.size() == 1);
+        CHECK(messages[0] == nlohmann::json{{"ok", 1}});
+        CHECK(c.output.read_line(20ms).empty());
+    }
+
+    SECTION("exact max_frame_bytes with CRLF succeeds in one chunk") {
+        synapse::stdio_options options;
+        options.max_frame_bytes = 7;
+        std::vector<nlohmann::json> messages;
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::io_error};
+        connection c(options);
+        REQUIRE(c.transport.start([&](const nlohmann::json& j) { messages.push_back(j); },
+            [&](auto why) { reason = why; }));
+        c.input.write("{\"a\":1}\r\n");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(reason == synapse::close_reason::eof);
+        REQUIRE(messages.size() == 1);
+        CHECK(messages[0] == nlohmann::json{{"a", 1}});
+        CHECK(c.output.read_line(20ms).empty());
+    }
+
+    SECTION("exact max_frame_bytes with CRLF split across chunks succeeds") {
+        synapse::stdio_options options;
+        options.max_frame_bytes = 7;
+        std::vector<nlohmann::json> messages;
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::io_error};
+        connection c(options);
+        REQUIRE(c.transport.start([&](const nlohmann::json& j) { messages.push_back(j); },
+            [&](auto why) { reason = why; }));
+        c.input.write("{\"a\":1}\r");
+        std::this_thread::sleep_for(10ms);
+        c.input.write("\n");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(reason == synapse::close_reason::eof);
+        REQUIRE(messages.size() == 1);
+        CHECK(messages[0] == nlohmann::json{{"a", 1}});
+        CHECK(c.output.read_line(20ms).empty());
+    }
+
+    SECTION("CR followed by non-LF beyond max_frame_bytes closes with protocol_limit") {
+        synapse::stdio_options options;
+        options.max_frame_bytes = 7;
+        std::atomic<int> seen{0};
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::eof};
+        connection c(options);
+        REQUIRE(c.transport.start([&](const auto&) { ++seen; }, [&](auto why) { reason = why; }));
+        c.input.write("{\"a\":1}\rx\n");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(seen == 0);
+        CHECK(reason == synapse::close_reason::protocol_limit);
+    }
+
+    SECTION("trailing CR at EOF beyond max_frame_bytes closes with protocol_limit") {
+        synapse::stdio_options options;
+        options.max_frame_bytes = 7;
+        std::atomic<int> seen{0};
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::eof};
+        connection c(options);
+        REQUIRE(c.transport.start([&](const auto&) { ++seen; }, [&](auto why) { reason = why; }));
+        c.input.write("{\"a\":1}\r");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(seen == 0);
+        CHECK(reason == synapse::close_reason::protocol_limit);
+    }
+
+    SECTION("whitespace-only line still emits parse error") {
+        std::atomic<int> seen{0};
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::io_error};
+        connection c;
+        REQUIRE(c.transport.start([&](const auto&) { ++seen; }, [&](auto why) { reason = why; }));
+        c.input.write("   \n");
+        c.input.write("   \r\n");
+        c.input.write("{\"ok\":2}\n");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(seen == 1);
+        CHECK(reason == synapse::close_reason::eof);
+        CHECK(c.output.read_line() == parse_error);
+        CHECK(c.output.read_line() == parse_error);
+        CHECK(c.output.read_line(20ms).empty());
+    }
+
+    SECTION("consecutive CR CR LF preserves first CR as data") {
+        std::atomic<int> seen{0};
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::io_error};
+        connection c;
+        REQUIRE(c.transport.start([&](const auto&) { ++seen; }, [&](auto why) { reason = why; }));
+        c.input.write("\r\r\n");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(seen == 0);
+        CHECK(reason == synapse::close_reason::eof);
+        CHECK(c.output.read_line() == parse_error);
+        CHECK(c.output.read_line(20ms).empty());
+    }
+
+    SECTION("consecutive CR CR LF enforces max_frame_bytes on first CR") {
+        synapse::stdio_options options;
+        options.max_frame_bytes = 7;
+        std::atomic<int> seen{0};
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::eof};
+        connection c(options);
+        REQUIRE(c.transport.start([&](const auto&) { ++seen; }, [&](auto why) { reason = why; }));
+        c.input.write("{\"a\":1}\r\r\n");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(seen == 0);
+        CHECK(reason == synapse::close_reason::protocol_limit);
+    }
+
+    SECTION("CR followed by non-LF counts CR against max_frame_bytes") {
+        synapse::stdio_options options;
+        options.max_frame_bytes = 8;
+        std::atomic<int> seen{0};
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::eof};
+        connection c(options);
+        REQUIRE(c.transport.start([&](const auto&) { ++seen; }, [&](auto why) { reason = why; }));
+        c.input.write("{\"a\":1}\rx\n");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(seen == 0);
+        CHECK(reason == synapse::close_reason::protocol_limit);
+    }
+
+    SECTION("bare CR inside frame emits parse error and clears pending_cr") {
+        std::vector<nlohmann::json> messages;
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::io_error};
+        connection c;
+        REQUIRE(c.transport.start([&](const nlohmann::json& j) { messages.push_back(j); },
+            [&](auto why) { reason = why; }));
+        c.input.write("{\"a\":\"\rx\"}\n");
+        c.input.write("{\"ok\":3}\n");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(reason == synapse::close_reason::eof);
+        REQUIRE(messages.size() == 1);
+        CHECK(messages[0] == nlohmann::json{{"ok", 3}});
+        CHECK(c.output.read_line() == parse_error);
+        CHECK(c.output.read_line(20ms).empty());
+    }
+
+    SECTION("trailing CR at EOF below max_frame_bytes emits parse error") {
+        std::atomic<int> seen{0};
+        std::atomic<synapse::close_reason> reason{synapse::close_reason::io_error};
+        connection c;
+        REQUIRE(c.transport.start([&](const auto&) { ++seen; }, [&](auto why) { reason = why; }));
+        c.input.write("\r");
+        pipe_pair::close(c.input.writer);
+        REQUIRE(c.transport.wait_for(1s).value());
+        CHECK(seen == 0);
+        CHECK(reason == synapse::close_reason::eof);
+        CHECK(c.output.read_line() == parse_error);
+        CHECK(c.output.read_line(20ms).empty());
+    }
 }
