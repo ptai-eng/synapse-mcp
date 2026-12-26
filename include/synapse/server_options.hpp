@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -22,12 +23,16 @@ struct server_options {
     std::size_t max_pending_requests = 16;
     std::size_t tool_burst = 16;
     double tool_requests_per_second = 16.0;
-    std::function<bool(std::string_view, const request_context&)> allow_tool;
+    std::function<bool(std::string_view, const request_context&)> allow_tool = nullptr;
     std::function<std::expected<std::string, handler_error>(
-        std::string_view, std::string_view, const request_context&)> filter_output;
+        std::string_view, std::string_view, const request_context&)> filter_output = nullptr;
     std::function<std::chrono::steady_clock::time_point()> now = [] {
         return std::chrono::steady_clock::now();
     };
+    std::optional<std::string> instructions = std::nullopt;
+    std::optional<std::size_t> list_page_size = std::nullopt;
+    std::size_t max_binary_content_bytes = 524'288;
+    std::size_t max_icon_data_bytes = 65'536;
 };
 
 } // namespace synapse
