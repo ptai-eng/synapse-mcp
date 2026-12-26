@@ -1,6 +1,6 @@
 # ADR-005: CMake packaging, offline provenance, platform matrix, shift-left security and compatibility policies
 
-- Status: Accepted for v0.4.0 implementation; verification evidence pending Phase 2 and hosted CI
+- Status: Accepted and verified in v0.4.0 (hosted CI run 51909409482)
 - Date: 2026-12-26
 - Applies to: Synapse MCP v0.4.0 and subsequent `0.x` releases until superseded
 - Related: [ADR-001](0001-product-and-protocol.md), [ADR-002](0002-runtime-ownership.md), [ADR-003](0003-schema-validation.md), [ADR-004](0004-schema-qualification-corrections.md), [constitution](../../.specify/memory/constitution.md), [ROADMAP](../../ROADMAP.md)
