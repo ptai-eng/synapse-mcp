@@ -44,6 +44,131 @@ if(TEST_MODE STREQUAL "idempotent")
     endforeach()
     return()
 endif()
+
+if(TEST_MODE STREQUAL "offline")
+    # 1. Verify offline fetch + patch + SHA-256 qualification from both local repo and .bundle.
+    set(offline_root "${fixture}-offline")
+    file(MAKE_DIRECTORY "${offline_root}/bundles")
+    git_command(-C "${JSONCONS_SOURCE_DIR}" bundle create "${offline_root}/bundles/jsoncons.bundle" HEAD)
+    git_command(-C "${SRELL_SOURCE_DIR}" bundle create "${offline_root}/bundles/srell.bundle" HEAD)
+
+    foreach(kind IN ITEMS repo bundle)
+        if(kind STREQUAL "repo")
+            set(jc_src "${JSONCONS_SOURCE_DIR}")
+            set(sr_src "${SRELL_SOURCE_DIR}")
+        else()
+            set(jc_src "${offline_root}/bundles/jsoncons.bundle")
+            set(sr_src "${offline_root}/bundles/srell.bundle")
+        endif()
+
+        set(jc_dst "${offline_root}/jc-${kind}")
+        execute_process(COMMAND "${CMAKE_COMMAND}"
+                "-DJSONCONS_SOURCE_DIR=${jc_dst}"
+                -DJSONCONS_FETCH_ONLY=ON
+                "-DSYNAPSE_JSONCONS_LOCAL_SOURCE=${jc_src}"
+                -P "${CMAKE_CURRENT_LIST_DIR}/ApplyJsonconsPatch.cmake"
+            RESULT_VARIABLE _res OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+        if(NOT _res EQUAL 0)
+            message(FATAL_ERROR "Offline jsoncons fetch (${kind}) failed: ${_out}${_err}")
+        endif()
+        qualify("${jc_dst}" jsoncons pass)
+        # 1-byte tamper in fetched offline checkout must fail SHA-256 verification.
+        file(APPEND "${jc_dst}/${prefix}/common/keyword_validator.hpp" " ")
+        qualify("${jc_dst}" jsoncons "preimage/postimage mismatch")
+
+        set(sr_dst "${offline_root}/sr-${kind}")
+        execute_process(COMMAND "${CMAKE_COMMAND}"
+                "-DSRELL_SOURCE_DIR=${sr_dst}"
+                -DSRELL_FETCH_ONLY=ON
+                "-DSYNAPSE_SRELL_LOCAL_SOURCE=${sr_src}"
+                -P "${CMAKE_CURRENT_LIST_DIR}/QualifySrell.cmake"
+            RESULT_VARIABLE _res OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+        if(NOT _res EQUAL 0)
+            message(FATAL_ERROR "Offline SRELL fetch (${kind}) failed: ${_out}${_err}")
+        endif()
+        qualify("${sr_dst}" srell pass)
+        # 1-byte tamper in fetched offline SRELL checkout must fail qualification.
+        file(APPEND "${sr_dst}/srell-src/srell.hpp" " ")
+        qualify("${sr_dst}" srell "unrelated edits")
+    endforeach()
+
+    # 2. Verify SYNAPSE_OFFLINE_DEPS_DIR auto-resolution + missing-source fail-closed behavior.
+    set(jc_auto "${offline_root}/jc-auto")
+    execute_process(COMMAND "${CMAKE_COMMAND}"
+            "-DJSONCONS_SOURCE_DIR=${jc_auto}"
+            -DJSONCONS_FETCH_ONLY=ON
+            "-DSYNAPSE_OFFLINE_DEPS_DIR=${offline_root}/bundles"
+            -P "${CMAKE_CURRENT_LIST_DIR}/ApplyJsonconsPatch.cmake"
+        RESULT_VARIABLE _res OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+    if(NOT _res EQUAL 0)
+        message(FATAL_ERROR "SYNAPSE_OFFLINE_DEPS_DIR auto-resolution failed: ${_out}${_err}")
+    endif()
+    qualify("${jc_auto}" jsoncons pass)
+
+    set(empty_dir "${offline_root}/empty")
+    file(MAKE_DIRECTORY "${empty_dir}")
+    execute_process(COMMAND "${CMAKE_COMMAND}"
+            "-DJSONCONS_SOURCE_DIR=${offline_root}/jc-missing"
+            -DJSONCONS_FETCH_ONLY=ON
+            "-DSYNAPSE_OFFLINE_DEPS_DIR=${empty_dir}"
+            -P "${CMAKE_CURRENT_LIST_DIR}/ApplyJsonconsPatch.cmake"
+        RESULT_VARIABLE _res OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+    string(REGEX REPLACE "[ \t\r\n]+" " " _combined "${_out} ${_err}")
+    if(_res EQUAL 0 OR NOT _combined MATCHES "refusing network fallback")
+        message(FATAL_ERROR "Missing offline jsoncons did not fail closed: ${_out}${_err}")
+    endif()
+
+    # 3. Verify ThirdPartyNotices.cmake generates complete notices and fails closed if any notice is missing.
+    if(DEFINED SYNAPSE_SOURCE_DIR AND EXISTS "${SYNAPSE_SOURCE_DIR}/LICENSE")
+        set(notices_ok "${offline_root}/notices-ok")
+        execute_process(COMMAND "${CMAKE_COMMAND}"
+                "-DSYNAPSE_SOURCE_DIR=${SYNAPSE_SOURCE_DIR}"
+                "-DSYNAPSE_JSONCONS_SOURCE_DIR=${JSONCONS_SOURCE_DIR}"
+                "-DSYNAPSE_SRELL_SOURCE_DIR=${SRELL_SOURCE_DIR}"
+                "-DSYNAPSE_NOTICES_OUTPUT_DIR=${notices_ok}"
+                -P "${CMAKE_CURRENT_LIST_DIR}/ThirdPartyNotices.cmake"
+            RESULT_VARIABLE _res OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+        if(NOT _res EQUAL 0)
+            message(FATAL_ERROR "ThirdPartyNotices.cmake failed on valid inputs: ${_out}${_err}")
+        endif()
+
+        # Negative control: missing jsoncons LICENSE must fail closed.
+        set(broken_jc "${offline_root}/broken-jc")
+        file(MAKE_DIRECTORY "${broken_jc}")
+        execute_process(COMMAND "${CMAKE_COMMAND}"
+                "-DSYNAPSE_SOURCE_DIR=${SYNAPSE_SOURCE_DIR}"
+                "-DSYNAPSE_JSONCONS_SOURCE_DIR=${broken_jc}"
+                "-DSYNAPSE_SRELL_SOURCE_DIR=${SRELL_SOURCE_DIR}"
+                "-DSYNAPSE_NOTICES_OUTPUT_DIR=${offline_root}/notices-bad-jc"
+                -P "${CMAKE_CURRENT_LIST_DIR}/ThirdPartyNotices.cmake"
+            RESULT_VARIABLE _res OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+        string(REGEX REPLACE "[ \t\r\n]+" " " _combined "${_out} ${_err}")
+        if(_res EQUAL 0 OR NOT _combined MATCHES "Missing required license/notice file")
+            message(FATAL_ERROR "ThirdPartyNotices.cmake did not fail closed on missing jsoncons LICENSE: ${_out}${_err}")
+        endif()
+
+        # Negative control: SRELL header stripped of Unicode notice must fail closed.
+        set(broken_sr "${offline_root}/broken-sr")
+        file(MAKE_DIRECTORY "${broken_sr}/srell-src")
+        configure_file("${SRELL_SOURCE_DIR}/srell-src/license.txt" "${broken_sr}/srell-src/license.txt" COPYONLY)
+        file(WRITE "${broken_sr}/srell-src/srell_ucfdata2.h" "// stripped header without terms\nstruct x {};\n")
+        file(WRITE "${broken_sr}/srell-src/srell_updata3.h" "// stripped header without terms\nstruct y {};\n")
+        execute_process(COMMAND "${CMAKE_COMMAND}"
+                "-DSYNAPSE_SOURCE_DIR=${SYNAPSE_SOURCE_DIR}"
+                "-DSYNAPSE_JSONCONS_SOURCE_DIR=${JSONCONS_SOURCE_DIR}"
+                "-DSYNAPSE_SRELL_SOURCE_DIR=${broken_sr}"
+                "-DSYNAPSE_NOTICES_OUTPUT_DIR=${offline_root}/notices-bad-sr"
+                -P "${CMAKE_CURRENT_LIST_DIR}/ThirdPartyNotices.cmake"
+            RESULT_VARIABLE _res OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+        string(REGEX REPLACE "[ \t\r\n]+" " " _combined "${_out} ${_err}")
+        if(_res EQUAL 0 OR NOT _combined MATCHES "missing required Unicode copyright/terms notice")
+            message(FATAL_ERROR "ThirdPartyNotices.cmake did not fail closed on missing Unicode notice: ${_out}${_err}")
+        endif()
+    endif()
+
+    message(STATUS "Offline repo/bundle qualification, tamper rejection, and third-party notice fail-closed checks passed")
+    return()
+endif()
 git_command(clone --no-hardlinks --no-checkout "${JSONCONS_SOURCE_DIR}" "${fixture}")
 git_command(-C "${fixture}" config core.autocrlf false)
 git_command(-C "${fixture}" checkout --detach HEAD)

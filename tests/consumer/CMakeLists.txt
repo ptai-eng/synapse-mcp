@@ -59,11 +59,25 @@ get_target_property(jsoncons_source jsoncons SYNAPSE_JSONCONS_SOURCE_DIR)
 get_target_property(jsoncons_includes jsoncons INTERFACE_INCLUDE_DIRECTORIES)
 get_target_property(srell_source synapse_srell SYNAPSE_SRELL_SOURCE_DIR)
 get_target_property(srell_includes synapse_srell INTERFACE_INCLUDE_DIRECTORIES)
-if(NOT jsoncons_includes STREQUAL "${jsoncons_source}/include"
-        OR NOT srell_includes STREQUAL "${srell_source}/srell-src")
-    message(FATAL_ERROR "Dependency include roots leaked outside the owned checkouts")
+set(expected_includedir "${CMAKE_INSTALL_INCLUDEDIR}")
+if(expected_includedir STREQUAL "")
+    set(expected_includedir "include")
 endif()
-
+set(expected_jsoncons_includes
+    "$<BUILD_INTERFACE:${jsoncons_source}/include>"
+    "$<INSTALL_INTERFACE:${expected_includedir}/synapse_deps/jsoncons>")
+set(expected_srell_includes
+    "$<BUILD_INTERFACE:${srell_source}/srell-src>"
+    "$<INSTALL_INTERFACE:${expected_includedir}/synapse_deps/srell>")
+if(NOT jsoncons_includes STREQUAL expected_jsoncons_includes
+        OR NOT srell_includes STREQUAL expected_srell_includes)
+    message(FATAL_ERROR
+        "Dependency include roots leaked outside the owned checkouts: "
+        "jsoncons='${jsoncons_includes}', srell='${srell_includes}'")
+endif()
 
 add_executable(synapse_consumer main.cpp)
 target_link_libraries(synapse_consumer PRIVATE synapse::mcp)
+
+enable_testing()
+add_test(NAME run_consumer COMMAND synapse_consumer)

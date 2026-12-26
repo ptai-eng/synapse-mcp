@@ -1,28 +1,31 @@
 include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/DependencyProvenance.cmake")
 
 # The test data is identified by an exact Git commit, including its remote
 # fixtures. This supplies data to tests, never a runtime URI resolver.
 function(synapse_use_schema_test_suite target)
     set(_suite_pin "89e83a74014617ffbe79a56d83d14d054cd11417")
+    set(SYNAPSE_SCHEMA_TEST_SUITE_LOCAL_SOURCE "" CACHE PATH
+        "Optional local Git repo, bare mirror, or .bundle for the pinned JSON Schema Test Suite")
     set(SYNAPSE_SCHEMA_TEST_SUITE_SOURCE_DIR
         "${CMAKE_BINARY_DIR}/_deps/synapse_schema_suite-src" CACHE PATH
         "Checkout of the pinned official JSON Schema Test Suite")
     find_package(Git REQUIRED QUIET)
+    synapse_resolve_local_source(_local_suite "JSON Schema Test Suite"
+        "${SYNAPSE_SCHEMA_TEST_SUITE_LOCAL_SOURCE}"
+        json-schema-test-suite json-schema-test-suite.git json-schema-test-suite.bundle
+        JSON-Schema-Test-Suite JSON-Schema-Test-Suite.git JSON-Schema-Test-Suite.bundle)
     if(NOT EXISTS "${SYNAPSE_SCHEMA_TEST_SUITE_SOURCE_DIR}/.git")
         if(EXISTS "${SYNAPSE_SCHEMA_TEST_SUITE_SOURCE_DIR}")
-            message(FATAL_ERROR "Schema suite directory lacks verifiable Git provenance")
-        endif()
-        file(MAKE_DIRECTORY "${SYNAPSE_SCHEMA_TEST_SUITE_SOURCE_DIR}")
-        foreach(_arguments IN ITEMS "init" "config;core.autocrlf;false"
-                "remote;add;origin;https://github.com/json-schema-org/JSON-Schema-Test-Suite.git"
-                "fetch;--depth;1;origin;${_suite_pin}" "checkout;--detach;FETCH_HEAD")
-            execute_process(COMMAND "${GIT_EXECUTABLE}" ${_arguments}
-                WORKING_DIRECTORY "${SYNAPSE_SCHEMA_TEST_SUITE_SOURCE_DIR}"
-                RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
-            if(NOT _result EQUAL 0)
-                message(FATAL_ERROR "Cannot prepare pinned schema suite: ${_output}${_error}")
+            file(GLOB _suite_entries "${SYNAPSE_SCHEMA_TEST_SUITE_SOURCE_DIR}/*"
+                "${SYNAPSE_SCHEMA_TEST_SUITE_SOURCE_DIR}/.*")
+            if(_suite_entries)
+                message(FATAL_ERROR "Schema suite directory lacks verifiable Git provenance")
             endif()
-        endforeach()
+        endif()
+        synapse_fetch_checkout("${SYNAPSE_SCHEMA_TEST_SUITE_SOURCE_DIR}"
+            "https://github.com/json-schema-org/JSON-Schema-Test-Suite.git"
+            "${_suite_pin}" "${_local_suite}")
     endif()
     execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
         WORKING_DIRECTORY "${SYNAPSE_SCHEMA_TEST_SUITE_SOURCE_DIR}"

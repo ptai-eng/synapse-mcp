@@ -2,6 +2,7 @@
 #include <string>
 
 #include <jsoncons/json.hpp>
+#include <synapse/mcp.hpp>
 #include <synapse/protocol.hpp>
 #include <synapse/detail/schema_validator.hpp>
 

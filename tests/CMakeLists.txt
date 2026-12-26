@@ -1,12 +1,32 @@
 include(FetchContent)
+include("${PROJECT_SOURCE_DIR}/cmake/DependencyProvenance.cmake")
 if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
 endif()
 
-FetchContent_Declare(
-    Catch2
-    URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.4.0.tar.gz
-)
+synapse_resolve_local_source(_synapse_local_catch2 "Catch2" "${SYNAPSE_CATCH2_LOCAL_SOURCE}"
+    catch2 catch2.tar.gz Catch2-3.4.0.tar.gz v3.4.0.tar.gz)
+if(NOT "${_synapse_local_catch2}" STREQUAL "")
+    if(IS_DIRECTORY "${_synapse_local_catch2}")
+        if(NOT EXISTS "${_synapse_local_catch2}/CMakeLists.txt")
+            message(FATAL_ERROR "Local Catch2 directory lacks CMakeLists.txt: ${_synapse_local_catch2}")
+        endif()
+        FetchContent_Declare(
+            Catch2
+            SOURCE_DIR "${_synapse_local_catch2}"
+        )
+    else()
+        FetchContent_Declare(
+            Catch2
+            URL "${_synapse_local_catch2}"
+        )
+    endif()
+else()
+    FetchContent_Declare(
+        Catch2
+        URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.4.0.tar.gz
+    )
+endif()
 FetchContent_MakeAvailable(Catch2)
 
 add_executable(synapse_tests main.cpp)
@@ -41,6 +61,9 @@ if(WIN32)
     catch_discover_tests(synapse_windows_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
 endif()
 
+get_target_property(_synapse_qualified_jsoncons_dir jsoncons SYNAPSE_JSONCONS_SOURCE_DIR)
+get_target_property(_synapse_qualified_srell_dir synapse_srell SYNAPSE_SRELL_SOURCE_DIR)
+
 set(_consumer_arguments
     "-DSYNAPSE_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
     "-DSYNAPSE_CONSUMER_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer"
@@ -48,19 +71,63 @@ set(_consumer_arguments
     "-DSYNAPSE_CONSUMER_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
     "-DSYNAPSE_CONSUMER_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
     "-DSYNAPSE_CONSUMER_GENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}"
-    "-DSYNAPSE_CONSUMER_CONFIG=$<CONFIG>")
+    "-DSYNAPSE_CONSUMER_CONFIG=$<CONFIG>"
+    "-DSYNAPSE_JSONCONS_LOCAL_SOURCE=${_synapse_qualified_jsoncons_dir}"
+    "-DSYNAPSE_SRELL_LOCAL_SOURCE=${_synapse_qualified_srell_dir}")
 add_test(NAME synapse.M1.consumer.build
     COMMAND "${CMAKE_COMMAND}" ${_consumer_arguments}
+        -DSYNAPSE_CONSUMER_MODE=subdirectory
         -P "${PROJECT_SOURCE_DIR}/cmake/RunConsumer.cmake")
 set_tests_properties(synapse.M1.consumer.build PROPERTIES TIMEOUT 120)
 foreach(_dependency IN ITEMS nlohmann jsoncons)
     add_test(NAME synapse.M1.consumer.reject_parent_${_dependency}
         COMMAND "${CMAKE_COMMAND}" ${_consumer_arguments}
+            -DSYNAPSE_CONSUMER_MODE=subdirectory
             "-DSYNAPSE_CONSUMER_PARENT_DEPENDENCY=${_dependency}"
             -P "${PROJECT_SOURCE_DIR}/cmake/RunConsumer.cmake")
     set_tests_properties(synapse.M1.consumer.reject_parent_${_dependency}
         PROPERTIES TIMEOUT 30)
 endforeach()
+
+add_test(NAME synapse.M1.consumer.find_package
+    COMMAND "${CMAKE_COMMAND}" ${_consumer_arguments}
+        -DSYNAPSE_CONSUMER_MODE=find_package
+        -P "${PROJECT_SOURCE_DIR}/cmake/RunConsumer.cmake")
+set_tests_properties(synapse.M1.consumer.find_package PROPERTIES TIMEOUT 180)
+
+add_test(NAME synapse.M1.consumer.fetchcontent
+    COMMAND "${CMAKE_COMMAND}" ${_consumer_arguments}
+        -DSYNAPSE_CONSUMER_MODE=fetchcontent
+        -P "${PROJECT_SOURCE_DIR}/cmake/RunConsumer.cmake")
+set_tests_properties(synapse.M1.consumer.fetchcontent PROPERTIES TIMEOUT 180)
+
+add_test(NAME synapse.M1.consumer.offline
+    COMMAND "${CMAKE_COMMAND}" ${_consumer_arguments}
+        -DSYNAPSE_CONSUMER_MODE=offline
+        -P "${PROJECT_SOURCE_DIR}/cmake/RunConsumer.cmake")
+set_tests_properties(synapse.M1.consumer.offline PROPERTIES TIMEOUT 240)
+
+add_test(NAME synapse.schema.offline_provenance
+    COMMAND "${CMAKE_COMMAND}"
+        "-DSYNAPSE_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+        "-DJSONCONS_SOURCE_DIR=${_synapse_qualified_jsoncons_dir}"
+        "-DSRELL_SOURCE_DIR=${_synapse_qualified_srell_dir}"
+        "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+        -DTEST_MODE=offline
+        -P "${PROJECT_SOURCE_DIR}/cmake/TestDependencyProvenance.cmake")
+set_tests_properties(synapse.schema.offline_provenance PROPERTIES TIMEOUT 120)
+
+add_test(NAME synapse.v040.probe.cpp23
+    COMMAND "${CMAKE_COMMAND}"
+        "-DSYNAPSE_PROBE_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/cpp23-probe"
+        "-DSYNAPSE_PROBE_GENERATOR=${CMAKE_GENERATOR}"
+        "-DSYNAPSE_PROBE_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+        "-DSYNAPSE_PROBE_GENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}"
+        "-DSYNAPSE_PROBE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        "-DSYNAPSE_PROBE_CONFIG=$<CONFIG>"
+        "-DSYNAPSE_PROBE_OUTPUT_JSON=${CMAKE_CURRENT_BINARY_DIR}/cpp23-probe-result.json"
+        -P "${PROJECT_SOURCE_DIR}/cmake/ProbeAppleClangCpp23.cmake")
+set_tests_properties(synapse.v040.probe.cpp23 PROPERTIES TIMEOUT 60)
 
 include("${PROJECT_SOURCE_DIR}/cmake/SchemaTestSuite.cmake")
 add_executable(synapse_schema_adapter_tests schema_adapter.cpp)
@@ -95,6 +162,25 @@ catch_discover_tests(synapse_prompt_tests TEST_PREFIX "synapse." PROPERTIES TIME
 add_executable(synapse_native_status_tests native_status.cpp)
 target_link_libraries(synapse_native_status_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
 catch_discover_tests(synapse_native_status_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/CMakeLists.txt")
+    add_subdirectory(fuzz)
+endif()
+
+if(EXISTS "${PROJECT_SOURCE_DIR}/scripts/generate_sbom.py")
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME synapse.v040.sbom.validate
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/generate_sbom.py"
+                --source-dir "${PROJECT_SOURCE_DIR}"
+                --output-dir "${CMAKE_CURRENT_BINARY_DIR}/sbom-test"
+                --format both
+                --validate)
+        set_tests_properties(synapse.v040.sbom.validate PROPERTIES TIMEOUT 60)
+    else()
+        message(STATUS "Python3 interpreter not found; skipping optional synapse.v040.sbom.validate CTest registration")
+    endif()
+endif()
 
 if(SYNAPSE_MCP_BUILD_INTEROP_TESTS)
     include("${PROJECT_SOURCE_DIR}/cmake/InteropTools.cmake")
