@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   fuzz:
-    name: Linux Clang 18 / Nightly libFuzzer
+    name: Linux Clang 19 / Nightly libFuzzer
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     defaults:
@@ -39,21 +39,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Provision pinned Clang 18 libFuzzer toolchain
+      - name: Provision pinned Clang 19 libFuzzer toolchain
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            clang-18 lld-18 libstdc++-14-dev cmake ninja-build ca-certificates git
-          clang++-18 --version | head -n 1 | grep -Eq 'clang version 18\.'
+            clang-19 lld-19 libstdc++-14-dev cmake ninja-build ca-certificates git
+          clang++-19 --version | head -n 1 | grep -Eq 'clang version 19\.'
       - name: Configure and build libFuzzer harnesses
         run: |
           set -euo pipefail
           mkdir -p build/fuzz-nightly/logs
           cmake -S . -B build/fuzz-nightly/build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_C_COMPILER=clang-18 \
-            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_C_COMPILER=clang-19 \
+            -DCMAKE_CXX_COMPILER=clang++-19 \
             -DSYNAPSE_MCP_BUILD_EXAMPLES=OFF \
             -DSYNAPSE_MCP_BUILD_TESTS=ON \
             -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=OFF \

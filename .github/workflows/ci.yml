@@ -426,7 +426,7 @@ jobs:
             build/ci/CMakeFiles/CMakeConfigureLog.yaml
 
   linux-clang:
-    name: Linux Clang 18 / Debug + Release + Security
+    name: Linux Clang 19 / Debug + Release + Security
     if: inputs.failure_probe == '' || inputs.failure_probe == 'none'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -447,26 +447,26 @@ jobs:
           package-manager-cache: false
       - name: Install locked development verifiers
         run: npm --prefix tests/interop ci --ignore-scripts
-      - name: Provision pinned Clang 18 and security tools
+      - name: Provision pinned Clang 19 and security tools
         run: |
           set -euo pipefail
           mkdir -p build/ci/evidence
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            clang-18 clang-tidy-18 lld-18 libstdc++-14-dev cmake ninja-build python3 ca-certificates git
-          clang++-18 --version | head -n 1 | grep -Eq 'clang version 18\.'
-          clang-tidy-18 --version | head -n 2
+            clang-19 clang-tidy-19 lld-19 libstdc++-14-dev cmake ninja-build python3 ca-certificates git
+          clang++-19 --version | head -n 1 | grep -Eq 'clang version 19\.'
+          clang-tidy-19 --version | head -n 2
           {
-            echo "=== clang++-18 -v ==="
-            clang++-18 -v 2>&1
-            echo "=== clang-tidy-18 --version ==="
-            clang-tidy-18 --version
+            echo "=== clang++-19 -v ==="
+            clang++-19 -v 2>&1
+            echo "=== clang-tidy-19 --version ==="
+            clang-tidy-19 --version
           } > build/ci/evidence/clang-toolchain.txt
-      - name: Configure, build and test Clang 18 Debug
+      - name: Configure, build and test Clang 19 Debug
         run: |
           set -euo pipefail
           cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_PROJECT_synapse_mcp_INCLUDE="$PWD/cmake/Sanitizers.cmake" \
             -DSYNAPSE_SANITIZER=none \
@@ -482,11 +482,11 @@ jobs:
             --output-log "$PWD/build/ci/evidence/ctest-clang-debug.log"
           ctest --test-dir build/ci -R '^synapse\.fuzz\.replay\.' --output-on-failure --no-tests=error \
             --output-log "$PWD/build/ci/evidence/ctest-fuzz-replay.log"
-      - name: Configure, build, test and install Clang 18 Release with find_package consumer
+      - name: Configure, build, test and install Clang 19 Release with find_package consumer
         run: |
           set -euo pipefail
           cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
             -DCMAKE_PROJECT_synapse_mcp_INCLUDE="$PWD/cmake/Sanitizers.cmake" \
             -DSYNAPSE_SANITIZER=none \
             -DSYNAPSE_MCP_INSTALL=ON \
@@ -522,7 +522,7 @@ jobs:
           target_link_libraries(synapse_findpkg_consumer PRIVATE synapse::mcp)
           EOF
           cmake -S build/ci-findpkg-src -B build/ci-findpkg-release -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-19 \
             -DCMAKE_PREFIX_PATH="$install_prefix" \
             2>&1 | tee build/ci/evidence/findpkg-release-configure.log
           cmake --build build/ci-findpkg-release --parallel 2 \
@@ -619,7 +619,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build/ci-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
             -DSYNAPSE_MCP_BUILD_EXAMPLES=OFF -DSYNAPSE_MCP_BUILD_TESTS=ON \
             -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=OFF -DSYNAPSE_MCP_BUILD_FUZZERS=ON \
             2>&1 | tee build/ci/evidence/configure-fuzz.log
@@ -642,7 +642,7 @@ jobs:
               -artifact_prefix="${crash_dir}/" \
               "$work_corpus" 2>&1 | tee "build/ci/evidence/fuzz-smoke-${target}.log"
           done
-      - name: Run clang-tidy-18 baseline over Synapse sources and headers
+      - name: Run clang-tidy-19 baseline over Synapse sources and headers
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -675,15 +675,15 @@ jobs:
           log_path = pathlib.Path("build/ci/evidence/clang-tidy.log")
           with log_path.open("w", encoding="utf-8") as log:
               for rel, full_path in sorted(targets):
-                  cmd = ["clang-tidy-18", "-p", "build/ci", "--warnings-as-errors=*", full_path]
-                  print(f"clang-tidy-18: {rel}", flush=True)
+                  cmd = ["clang-tidy-19", "-p", "build/ci", "--warnings-as-errors=*", full_path]
+                  print(f"clang-tidy-19: {rel}", flush=True)
                   proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
                   log.write(f"=== {rel} ===\n{proc.stdout}\n")
                   if proc.stdout:
                       print(proc.stdout, end="")
                   if proc.returncode != 0:
                       sys.exit(proc.returncode)
-          print(f"clang-tidy-18 passed on {len(targets)} translation units")
+          print(f"clang-tidy-19 passed on {len(targets)} translation units")
           PY
       - name: Generate and validate deterministic SPDX 2.3 and CycloneDX 1.5 SBOMs
         run: |

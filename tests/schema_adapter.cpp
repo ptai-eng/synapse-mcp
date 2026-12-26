@@ -147,7 +147,7 @@ TEST_CASE("M1.schema.registration_and_validation", "[M1][schema][adapter]") {
     SECTION("format is annotation and defaults never mutate input") {
         check_instance(json{{"format","email"}},"not an email",true);
         check_instance(json{{"properties",{{"x",{{"default",42}}}}}},json::object(),true);
-        const auto large = std::numeric_limits<std::uint64_t>::max();
+        const auto large = (std::numeric_limits<std::uint64_t>::max)();
         check_instance(json{{"const",large}},json(large),true);
     }
     SECTION("unrepresentable SDK values cannot silently become wire JSON") {

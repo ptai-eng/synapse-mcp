@@ -785,8 +785,10 @@ TEST_CASE("v040.stdio.framer_seam_and_chunk_properties", "[v040][stdio][framer]"
         CHECK(exceeds_json_depth("[]", 0));
         CHECK_FALSE(exceeds_json_depth("{}", 1));
         CHECK(exceeds_json_depth("[{}]", 1));
-        CHECK_FALSE(exceeds_json_depth(R"({"s":"[[[[\\\"\\\\"})", 1));
-        CHECK(exceeds_json_depth(R"({"s":"\\"}[[)", 1));
+        const std::string_view escaped_quotes = R"({"s":"[[[[\\\"\\\\"})";
+        const std::string_view escaped_then_brackets = R"({"s":"\\"}[[)";
+        CHECK_FALSE(exceeds_json_depth(escaped_quotes, 1));
+        CHECK(exceeds_json_depth(escaped_then_brackets, 1));
         CHECK_FALSE(exceeds_json_depth(std::string(64, '[') + std::string(64, ']'), 64));
         CHECK(exceeds_json_depth(std::string(65, '[') + std::string(65, ']'), 64));
 
