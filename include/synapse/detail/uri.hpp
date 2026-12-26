@@ -128,8 +128,10 @@ inline bool valid_resource_uri(std::string_view uri) noexcept {
                 }
             }
             const auto suffix = authority.substr(end + 1);
-            if (!suffix.empty() && suffix.front() != ':') return false;
-            if (!suffix.empty()) port = suffix.substr(1);
+            if (!suffix.empty()) {
+                if (suffix.front() != ':') return false;
+                port = suffix.substr(1);
+            }
         } else {
             const auto separator = authority.find(':');
             if (!component(authority.substr(0, separator), "")) return false;

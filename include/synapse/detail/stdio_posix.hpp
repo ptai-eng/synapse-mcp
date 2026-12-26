@@ -7,7 +7,6 @@
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
-#include <csignal>
 #include <ctime>
 #include <expected>
 #include <fcntl.h>
@@ -15,7 +14,7 @@
 #include <memory>
 #include <poll.h>
 #include <pthread.h>
-#include <signal.h>
+#include <signal.h> // NOLINT(modernize-deprecated-headers): POSIX sigset_t/pthread_sigmask/sigtimedwait APIs
 #include <span>
 #include <stop_token>
 #include <unistd.h>
@@ -47,9 +46,10 @@ class posix_stdio {
         }
 
         static int set_flags(int fd, int flags) noexcept {
-            int result = -1;
-            do { result = ::fcntl(fd, F_SETFL, flags); } while (result < 0 && errno == EINTR);
-            return result;
+            for (;;) {
+                const int result = ::fcntl(fd, F_SETFL, flags);
+                if (result >= 0 || errno != EINTR) return result;
+            }
         }
     };
 
@@ -63,30 +63,39 @@ class posix_stdio {
         return std::unexpected(sdk_error{sdk_errc::invalid_state, "Native I/O stopped"});
     }
     static int duplicate(int fd) noexcept {
-        int result = -1;
-        do { result = ::fcntl(fd, F_DUPFD_CLOEXEC, 0); } while (result < 0 && errno == EINTR);
-        return result;
+        for (;;) {
+            const int result = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+            if (result >= 0 || errno != EINTR) return result;
+        }
     }
     static int get_flags(int fd) noexcept {
-        int result = -1;
-        do { result = ::fcntl(fd, F_GETFL); } while (result < 0 && errno == EINTR);
-        return result;
+        for (;;) {
+            const int result = ::fcntl(fd, F_GETFL);
+            if (result >= 0 || errno != EINTR) return result;
+        }
     }
     static bool make_wake(std::array<int, 2>& wake) noexcept {
-        int result = -1;
-        do { result = ::pipe(wake.data()); } while (result < 0 && errno == EINTR);
-        if (result < 0) return false;
+        for (;;) {
+            const int result = ::pipe(wake.data());
+            if (result >= 0) break;
+            if (errno != EINTR) return false;
+        }
         for (int fd : wake) {
-            do { result = ::fcntl(fd, F_SETFD, FD_CLOEXEC); }
-            while (result < 0 && errno == EINTR);
-            if (result < 0 || state::set_flags(fd, O_NONBLOCK) < 0) return false;
+            for (;;) {
+                const int result = ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+                if (result >= 0) break;
+                if (errno != EINTR) return false;
+            }
+            if (state::set_flags(fd, O_NONBLOCK) < 0) return false;
         }
         return true;
     }
     static void wake(int fd) noexcept {
         const char byte = 0;
-        ssize_t result = 0;
-        do { result = ::write(fd, &byte, 1); } while (result < 0 && errno == EINTR);
+        for (;;) {
+            const ssize_t result = ::write(fd, &byte, 1);
+            if (result >= 0 || errno != EINTR) break;
+        }
         // EAGAIN means an earlier wake already makes the pipe readable.
     }
     static void drain(int fd) noexcept {

@@ -114,24 +114,24 @@ public:
         }
         try {
             auto executor = std::make_unique<detail::owned_executor>(options_.max_pending_requests);
-            bool interrupted = false;
-            {
+            const bool interrupted = [&] {
                 std::lock_guard lock(mutex_);
                 executor_ = std::move(executor);
-                interrupted = state_ != lifecycle::starting;
-            }
+                return state_ != lifecycle::starting;
+            }();
             if (interrupted) { stop(); (void)wait(); return local_error("Server stopped during startup"); }
             auto result = transport_start_([this](const auto& wire) {
                 callback_scope scope(this);
                 try { receive(wire); } catch (...) { stop(); }
             }, [this](close_reason) { callback_scope scope(this); stop(); });
             if (!result) { stop(); (void)wait(); return result; }
-            {
+            const bool stopped_during_start = [&] {
                 std::lock_guard lock(mutex_);
-                interrupted = state_ != lifecycle::starting;
-                if (!interrupted) state_ = lifecycle::running;
-            }
-            if (interrupted) { stop(); (void)wait(); return local_error("Server stopped during startup"); }
+                const bool changed = state_ != lifecycle::starting;
+                if (!changed) state_ = lifecycle::running;
+                return changed;
+            }();
+            if (stopped_during_start) { stop(); (void)wait(); return local_error("Server stopped during startup"); }
             return {};
         } catch (...) {
             stop(); (void)wait();
@@ -139,23 +139,25 @@ public:
         }
     }
     void stop() noexcept {
-        detail::owned_executor* executor = nullptr;
-        {
+        const auto executor = [&]() noexcept -> std::optional<detail::owned_executor*> {
             std::lock_guard lock(mutex_);
-            if (state_ == lifecycle::stopped) return;
+            if (state_ == lifecycle::stopped) return std::nullopt;
             state_ = lifecycle::stopping;
             protocol_ = connection::closing;
             for (auto& op : inflight_) op->cancelled = true;
-            executor = executor_.get();
-        }
-        if (executor) { callback_scope scope(this); executor->stop(); }
+            return executor_.get();
+        }();
+        if (!executor) return;
+        if (*executor) { callback_scope scope(this); (*executor)->stop(); }
         transport_stop_(); // A close callback may synchronously reenter stop.
     }
     std::expected<void, sdk_error> wait() {
         if (callback_scope::contains(this)) return local_error("Cannot wait inside SDK callback");
         if (auto result = transport_wait_(); !result) return result;
-        detail::owned_executor* executor = nullptr;
-        { std::lock_guard lock(mutex_); executor = executor_.get(); }
+        auto* const executor = [&]() noexcept {
+            std::lock_guard lock(mutex_);
+            return executor_.get();
+        }();
         if (executor) if (auto result = executor->wait(); !result) return result;
         { std::lock_guard lock(mutex_); state_ = lifecycle::stopped; }
         return {};
@@ -165,8 +167,10 @@ public:
         const auto deadline = std::chrono::steady_clock::now() + (std::max)(timeout, std::chrono::milliseconds::zero());
         auto transport = transport_wait_for_(timeout);
         if (!transport || !*transport) return transport;
-        detail::owned_executor* executor = nullptr;
-        { std::lock_guard lock(mutex_); executor = executor_.get(); }
+        auto* const executor = [&]() noexcept {
+            std::lock_guard lock(mutex_);
+            return executor_.get();
+        }();
         if (executor) {
             auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
             auto result = executor->wait_for((std::max)(remaining, std::chrono::milliseconds::zero()));
@@ -274,11 +278,13 @@ private:
             if (std::any_of(inflight_.begin(), inflight_.end(), [&](const auto& item) { return detail::same_request_id(item->id, req->id); })) {
                 (void)emit(failure(nullptr, error_code::invalid_request, "Duplicate in-flight request ID"));
                 protocol_ = connection::closing; close = true;
-            } else if (req->method == "initialize" || req->method == "ping") {
-                response reply; reply.id = req->id;
-                if (req->method == "ping") reply.result = nlohmann::json::object();
-                else reply = initialize(*req);
-                close = !emit(reply, req->method);
+            } else if (req->method == "ping") {
+                response reply;
+                reply.id = req->id;
+                reply.result = nlohmann::json::object();
+                close = !emit(std::move(reply), req->method);
+            } else if (req->method == "initialize") {
+                close = !emit(initialize(*req), req->method);
             } else if (protocol_ != connection::ready) {
                 close = !emit(failure(req->id, error_code::invalid_request, "Server is not initialized"));
             } else {
@@ -293,9 +299,10 @@ private:
         auto queued = executor_->enqueue(req->id, [this, req = *req, op, done](const request_context& context) {
             callback_scope scope(this);
             { std::lock_guard lock(mutex_); if (op->cancelled || !serving()) return; }
-            response reply;
-            try { reply = application(req, context); }
-            catch (...) { reply = failure(req.id, error_code::internal_error, "Internal error"); }
+            auto reply = [&] {
+                try { return application(req, context); }
+                catch (...) { return failure(req.id, error_code::internal_error, "Internal error"); }
+            }();
             bool ok = true;
             {
                 // Cancellation and writer admission serialize on this lock.
@@ -310,7 +317,8 @@ private:
                 std::lock_guard lock(mutex_);
                 if (!op->cancelled && serving()) {
                     auto reply = failure(req->id, -32052, "Request queue is full");
-                    reply.err->data = nlohmann::json{{"reason", "queue_full"}}; ok = emit(reply);
+                    reply.err->data = nlohmann::json{{"reason", "queue_full"}};
+                    ok = emit(std::move(reply));
                 }
             }
             if (!ok) stop();
@@ -459,11 +467,9 @@ private:
             if (found == resources_.end()) return failure(req.id, -32002, "Resource not found");
             auto result = found->second.handler(context);
             if (!result) return failure(req.id, error_code::internal_error, "Internal error");
-            auto text = std::move(result->text);
-            auto filtered = policy_.filter(req.method, text, context);
+            auto filtered = policy_.filter(req.method, result->text, context);
             if (!filtered) return failure(req.id, error_code::internal_error, "Internal error");
-            text = std::move(*filtered);
-            nlohmann::json content = {{"uri", found->second.descriptor.uri}, {"text", std::move(text)}};
+            nlohmann::json content = {{"uri", found->second.descriptor.uri}, {"text", std::move(*filtered)}};
             if (found->second.descriptor.mimeType) content["mimeType"] = *found->second.descriptor.mimeType;
             reply.result = nlohmann::json{{"contents", nlohmann::json::array({std::move(content)})}};
         } else return failure(req.id, error_code::method_not_found, "Method not found");

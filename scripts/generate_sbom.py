@@ -486,13 +486,13 @@ def build_spdx_2_3(pins: RepoPins) -> dict[str, Any]:
             "versionInfo": f"{pins.srell_version}+{pins.srell_commit[:12]}",
             "downloadLocation": f"git+{pins.srell_url}@{pins.srell_commit}",
             "filesAnalyzed": False,
-            "supplier": "Person: AKANISHI Yoshitaka (upa-url/srell mirror)",
+            "supplier": "Person: Nozomu Katoo (mirrored at upa-url/srell)",
             "homepage": "https://www.akenotsuki.com/misc/srell/en/",
             "licenseConcluded": "BSD-2-Clause",
             "licenseDeclared": "BSD-2-Clause",
             "copyrightText": (
-                "SRELL BSD-2-Clause copyright (srell-src/license.txt) and Unicode, Inc. "
-                "generated Unicode data notices in srell_ucfdata2.h and srell_updata3.h"
+                "Copyright (c) 2012-2026, Nozomu Katoo (SRELL BSD-2-Clause, srell-src/license.txt) "
+                "and Unicode, Inc. generated Unicode data notices in srell_ucfdata2.h and srell_updata3.h"
             ),
             "primaryPackagePurpose": "LIBRARY",
             "externalRefs": [
@@ -762,6 +762,12 @@ def build_cyclonedx_1_5(pins: RepoPins) -> dict[str, Any]:
             "name": "srell",
             "version": f"{pins.srell_version}+{pins.srell_commit[:12]}",
             "scope": "required",
+            "author": "Nozomu Katoo",
+            "supplier": {"name": "Nozomu Katoo (mirrored at upa-url/srell)"},
+            "copyright": (
+                "Copyright (c) 2012-2026, Nozomu Katoo (SRELL BSD-2-Clause, srell-src/license.txt) "
+                "and Unicode, Inc. generated Unicode data notices in srell_ucfdata2.h and srell_updata3.h"
+            ),
             "purl": f"pkg:github/upa-url/srell@{pins.srell_commit}",
             "licenses": [
                 {"license": {"id": "BSD-2-Clause"}},
@@ -1058,6 +1064,8 @@ def validate_spdx_document(doc: dict[str, Any], pins: RepoPins) -> None:
         (pins.jsoncons_version in pkg_by_id["SPDXRef-Package-jsoncons"]["versionInfo"], "jsoncons version"),
         (pins.srell_commit in pkg_by_id["SPDXRef-Package-srell"]["downloadLocation"], "srell commit"),
         (pins.srell_version in pkg_by_id["SPDXRef-Package-srell"]["versionInfo"], "srell version"),
+        ("Nozomu Katoo" in pkg_by_id["SPDXRef-Package-srell"].get("supplier", ""), "srell supplier"),
+        ("Nozomu Katoo" in pkg_by_id["SPDXRef-Package-srell"]["copyrightText"], "srell copyright author"),
         ("Unicode" in pkg_by_id["SPDXRef-Package-srell"]["copyrightText"], "srell Unicode notice"),
         (pkg_by_id["SPDXRef-Package-catch2"]["versionInfo"] == pins.catch2_version, "Catch2 version"),
         (pkg_by_id["SPDXRef-Package-json-schema-test-suite"]["versionInfo"] == pins.schema_suite_commit, "JSON Schema Test Suite commit"),
@@ -1166,6 +1174,10 @@ def validate_cyclonedx_document(doc: dict[str, Any], pins: RepoPins) -> None:
         (by_ref["nlohmann-json"]["hashes"][0]["content"] == pins.nlohmann_sha256, "nlohmann/json sha256"),
         (pins.jsoncons_commit in by_ref["jsoncons"]["purl"], "jsoncons commit purl"),
         (pins.srell_commit in by_ref["srell"]["purl"], "srell commit purl"),
+        ("Nozomu Katoo" in by_ref["srell"].get("supplier", {}).get("name", ""), "srell supplier"),
+        ("Nozomu Katoo" in by_ref["srell"].get("author", ""), "srell author"),
+        ("Nozomu Katoo" in by_ref["srell"].get("copyright", ""), "srell copyright author"),
+        ("Unicode" in by_ref["srell"].get("copyright", ""), "srell Unicode notice"),
         (by_ref["catch2"]["version"] == pins.catch2_version, "Catch2 version"),
         (by_ref["json-schema-test-suite"]["version"] == pins.schema_suite_commit, "JSON Schema Test Suite commit"),
         (by_ref["nodejs"]["version"] == pins.node_version, "Node.js version"),

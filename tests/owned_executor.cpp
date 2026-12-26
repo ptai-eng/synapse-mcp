@@ -28,7 +28,13 @@ struct fail_after {
 };
 } // namespace executor_allocation_fault
 
-void* operator new(std::size_t size) {
+#if defined(__GNUC__) && !defined(__clang__)
+#define SYNAPSE_TEST_NOINLINE __attribute__((noinline))
+#else
+#define SYNAPSE_TEST_NOINLINE
+#endif
+
+SYNAPSE_TEST_NOINLINE void* operator new(std::size_t size) {
     auto& remaining = executor_allocation_fault::remaining;
     if (remaining == 0) {
         remaining = -1;
@@ -39,11 +45,13 @@ void* operator new(std::size_t size) {
     throw std::bad_alloc();
 }
 
-void* operator new[](std::size_t size) { return ::operator new(size); }
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete[](void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
-void operator delete[](void* memory, std::size_t) noexcept { std::free(memory); }
+SYNAPSE_TEST_NOINLINE void* operator new[](std::size_t size) { return ::operator new(size); }
+SYNAPSE_TEST_NOINLINE void operator delete(void* memory) noexcept { std::free(memory); }
+SYNAPSE_TEST_NOINLINE void operator delete[](void* memory) noexcept { std::free(memory); }
+SYNAPSE_TEST_NOINLINE void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+SYNAPSE_TEST_NOINLINE void operator delete[](void* memory, std::size_t) noexcept { std::free(memory); }
+
+#undef SYNAPSE_TEST_NOINLINE
 
 namespace {
 using namespace std::chrono_literals;

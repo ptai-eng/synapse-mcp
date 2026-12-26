@@ -226,17 +226,17 @@ private:
         reader_stop_.request_stop();
     }
     void publish_close() noexcept {
-        close_reason reason = close_reason::eof;
-        {
+        const auto reason = [&]() noexcept -> std::optional<close_reason> {
             std::lock_guard lock(mutex_);
-            if (!started_ || !reason_ || close_claimed_) return;
+            if (!started_ || !reason_ || close_claimed_) return std::nullopt;
             close_claimed_ = true;
-            reason = *reason_;
-        }
+            return *reason_;
+        }();
+        if (!reason) return;
         // Always invoke user closure on owned work, so stop() never waits for
         // arbitrary user code. The claiming worker cannot be joined until it
         // finishes this callback.
-        try { if (close_) close_(reason); } catch (...) {}
+        try { if (close_) close_(*reason); } catch (...) {}
         std::lock_guard lock(mutex_);
         close_done_ = true;
         changed_.notify_all();

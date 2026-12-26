@@ -69,8 +69,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     if (size <= 4096) {
         std::string mutated;
         mutated.reserve(size + 3);
+        static constexpr char nul = '\0';
         const std::string_view poison_suffixes[] = {
-            std::string_view("\0", 1),
+            std::string_view(&nul, 1),
             std::string_view("\n", 1),
             std::string_view("\r", 1),
             std::string_view(" ", 1),

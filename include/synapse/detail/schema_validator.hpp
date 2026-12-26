@@ -97,11 +97,13 @@ class registration {
     std::set<std::string> checked_dialects_,active_dialects_;
     std::vector<jsoncons::uri> references_;
 
-    static bool supported_vocabulary(const std::string& uri) {
+    static bool supported_vocabulary(std::string_view uri) {
         constexpr std::string_view prefix = "https://json-schema.org/draft/2020-12/vocab/";
-        for (const auto name : {"core","applicator","unevaluated","validation",
-                               "meta-data","format-annotation","content"})
-            if (uri == std::string(prefix)+name) return true;
+        if (!uri.starts_with(prefix)) return false;
+        const auto suffix = uri.substr(prefix.size());
+        for (const std::string_view name : {"core","applicator","unevaluated","validation",
+                                            "meta-data","format-annotation","content"})
+            if (suffix == name) return true;
         return false;
     }
     void check_dialect(const std::string& identifier) {

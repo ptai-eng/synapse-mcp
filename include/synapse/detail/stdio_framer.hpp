@@ -150,14 +150,13 @@ private:
 
     template<class OnMessage, class OnParseError>
     framer_status emit_line(OnMessage&& on_message, OnParseError&& on_parse_error) {
-        parsed_frame parsed;
-        {
+        const auto parsed = [&] {
             struct line_reset {
                 std::string& line;
                 ~line_reset() noexcept { line.clear(); }
             } reset{line_};
-            parsed = parse_json_frame(line_, max_json_depth_);
-        }
+            return parse_json_frame(line_, max_json_depth_);
+        }();
         switch (parsed.status) {
             case frame_parse_status::empty:
                 return framer_status::ok;
