@@ -18,6 +18,8 @@ on:
           - stdio_framing
           - message_decoder
           - uri_validator
+          - uri_template
+          - cursor_codec
 
 permissions:
   contents: read
@@ -60,7 +62,7 @@ jobs:
             -DSYNAPSE_MCP_BUILD_FUZZERS=ON \
             2>&1 | tee build/fuzz-nightly/logs/configure.log
           cmake --build build/fuzz-nightly/build \
-            --target synapse_fuzz_stdio_framing synapse_fuzz_message_decoder synapse_fuzz_uri_validator \
+            --target synapse_fuzz_stdio_framing synapse_fuzz_message_decoder synapse_fuzz_uri_validator synapse_fuzz_uri_template synapse_fuzz_cursor_codec \
             --parallel 2 2>&1 | tee build/fuzz-nightly/logs/build.log
       - name: Run deep fuzzing and retain crash or minimized artifacts
         run: |
@@ -72,9 +74,9 @@ jobs:
 
           case "$FUZZ_TARGET_SELECTION" in
             all)
-              targets=(stdio_framing message_decoder uri_validator)
+              targets=(stdio_framing message_decoder uri_validator uri_template cursor_codec)
               ;;
-            stdio_framing|message_decoder|uri_validator)
+            stdio_framing|message_decoder|uri_validator|uri_template|cursor_codec)
               targets=("$FUZZ_TARGET_SELECTION")
               ;;
             *)

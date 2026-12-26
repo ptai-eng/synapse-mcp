@@ -67,6 +67,12 @@ public:
     }
 
     std::expected<void, sdk_error> enqueue(json_rpc_id id, invocation call) {
+        return enqueue(std::move(id), std::nullopt, std::move(call));
+    }
+
+    std::expected<void, sdk_error> enqueue(json_rpc_id id,
+                                           std::optional<progress_token> progress,
+                                           invocation call) {
         if (std::holds_alternative<std::nullptr_t>(id) || !call) {
             return std::unexpected(sdk_error{sdk_errc::invalid_state, "Invalid executor invocation"});
         }
@@ -74,7 +80,7 @@ public:
         // allocation can throw. Their invocation owners must outlive the lock
         // scope so capture destructors can re-enter even on failure/rejection.
         std::list<std::shared_ptr<work>> prepared;
-        prepared.push_back(std::make_shared<work>(std::move(id), std::move(call)));
+        prepared.push_back(std::make_shared<work>(std::move(id), std::move(progress), std::move(call)));
         const auto& prepared_id = prepared.front()->context.id;
         {
             std::lock_guard lock(mutex_);
@@ -158,8 +164,10 @@ private:
         request_context context;
         invocation call;
 
-        work(json_rpc_id id, invocation value)
-            : context{std::move(id), stop.get_token()}, call(std::move(value)) {}
+        work(json_rpc_id id, std::optional<progress_token> progress, invocation value)
+            : context{std::move(id), stop.get_token(), std::move(progress),
+                      std::nullopt, detail::request_sink_handle::inactive()},
+              call(std::move(value)) {}
     };
 
     bool on_worker() const noexcept {
