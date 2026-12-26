@@ -453,7 +453,7 @@ jobs:
           mkdir -p build/ci/evidence
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            clang-19 clang-tidy-19 lld-19 libstdc++-14-dev cmake ninja-build python3 ca-certificates git
+            clang-19 clang-tidy-19 libclang-rt-19-dev lld-19 libstdc++-14-dev cmake ninja-build python3 ca-certificates git
           clang++-19 --version | head -n 1 | grep -Eq 'clang version 19\.'
           clang-tidy-19 --version | head -n 2
           {

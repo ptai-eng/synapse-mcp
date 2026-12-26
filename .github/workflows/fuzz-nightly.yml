@@ -44,7 +44,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            clang-19 lld-19 libstdc++-14-dev cmake ninja-build ca-certificates git
+            clang-19 libclang-rt-19-dev lld-19 libstdc++-14-dev cmake ninja-build ca-certificates git
           clang++-19 --version | head -n 1 | grep -Eq 'clang version 19\.'
       - name: Configure and build libFuzzer harnesses
         run: |
