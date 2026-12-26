@@ -1,7 +1,10 @@
 #include <synapse/server.hpp>
+#include <synapse/detail/uri.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <atomic>
 #include <condition_variable>
+#include <random>
+#include <string_view>
 #include <thread>
 using json = nlohmann::json;
 namespace {
@@ -25,7 +28,8 @@ TEST_CASE("M1.resources.text_snapshot", "[M1][resources]") {
  transport t; std::atomic<int> calls{0}; std::atomic<bool> worker{false}, operation_ok{true}; int mode=0; auto owner=std::this_thread::get_id();
  synapse::server_options options;
  options.filter_output=[&](std::string_view op,std::string_view text,const synapse::request_context&) -> std::expected<std::string,synapse::handler_error> {
-  if(op!="resources/read") operation_ok=false; worker=std::this_thread::get_id()!=owner;
+  if (op != "resources/read") operation_ok = false;
+  worker = std::this_thread::get_id() != owner;
   if(mode==3) return std::unexpected(synapse::handler_error{"private filter"});
   return text=="secret" ? std::string("redacted") : std::string(text);
  };
@@ -121,7 +125,64 @@ TEST_CASE("M1.resources.uri_syntax", "[M1][resources]") {
   INFO(uri); const auto reply=t.request(id++,"resources/read",{{"uri",uri}});
   REQUIRE(reply.contains("result")); CHECK(reply["result"]["contents"][0]["uri"]==uri);
  }
- CHECK(calls==valid.size());
+ CHECK(calls == static_cast<int>(valid.size()));
  CHECK(t.request(id++,"resources/read",{{"uri","custom:unknown%20item"}})["error"]["code"]==-32002);
  s.stop(); REQUIRE(s.wait());
+}
+
+TEST_CASE("v040.resources.detail_uri_seam_and_properties", "[v040][resources][uri]") {
+ using synapse::detail::valid_resource_uri;
+
+ CHECK_FALSE(valid_resource_uri(""));
+ CHECK_FALSE(valid_resource_uri(":"));
+ CHECK(valid_resource_uri("a:"));
+ CHECK(valid_resource_uri("Z0+.-:"));
+ CHECK(valid_resource_uri("app://[::ffff:255.255.255.255]:65535/p%aF?q=%00#f%FF"));
+ CHECK(valid_resource_uri("app://[v0.a:b!$&'()*+,;=]/x"));
+ CHECK_FALSE(valid_resource_uri("app://[::ffff:256.0.0.1]/"));
+ CHECK_FALSE(valid_resource_uri("app://[::ffff:00.0.0.1]/"));
+ CHECK_FALSE(valid_resource_uri("app://[v1.a%20]/"));
+ CHECK_FALSE(valid_resource_uri(std::string_view("app://a\0b", 9)));
+ CHECK_FALSE(valid_resource_uri("app://[" + std::string(1000, ':') + "]/"));
+ CHECK_FALSE(valid_resource_uri("app://[" + std::string(200, '1') + "]/"));
+
+ std::mt19937_64 rng(0x5EED040ULL);
+ const std::string_view alphabet =
+  "abcXYZ019+-.:/?#@[]%!$&'()*+,;=_~ \t\r\n\\<>\"{}|^`\x00\x1b\x7f\x80\xff";
+ const std::vector<std::string> prefixes = {
+  "", "app://", "urn:", "custom+1://user@", "app://[", "app://[::1]:", "file:///"
+ };
+
+ for (int trial = 0; trial < 2000; ++trial) {
+  std::string candidate = prefixes[rng() % prefixes.size()];
+  const std::size_t extra_len = rng() % 48;
+  for (std::size_t i = 0; i < extra_len; ++i) {
+   candidate.push_back(alphabet[rng() % alphabet.size()]);
+  }
+  const bool ok = valid_resource_uri(candidate);
+  CHECK(valid_resource_uri(candidate) == ok);
+  if (ok) {
+   REQUIRE(!candidate.empty());
+   const auto colon = candidate.find(':');
+   REQUIRE(colon != std::string::npos);
+   REQUIRE(colon >= 1);
+   std::size_t hashes = 0;
+   for (std::size_t i = 0; i < candidate.size(); ++i) {
+    const unsigned char b = static_cast<unsigned char>(candidate[i]);
+    CHECK(b > 0x20u);
+    CHECK(b < 0x7Fu);
+    if (candidate[i] == '#') ++hashes;
+    if (candidate[i] == '%') {
+     REQUIRE(candidate.size() - i >= 3);
+    }
+   }
+   CHECK(hashes <= 1);
+   CHECK_FALSE(valid_resource_uri(candidate + " "));
+   CHECK_FALSE(valid_resource_uri(candidate + "\n"));
+   CHECK_FALSE(valid_resource_uri(candidate + "%2"));
+   CHECK_FALSE(valid_resource_uri(candidate + "%ZZ"));
+   CHECK_FALSE(valid_resource_uri(candidate + std::string(1, '\0')));
+   CHECK_FALSE(valid_resource_uri(candidate + std::string(1, static_cast<char>(0x80))));
+  }
+ }
 }

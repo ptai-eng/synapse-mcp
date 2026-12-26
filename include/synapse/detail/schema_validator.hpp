@@ -1,6 +1,7 @@
 #pragma once
 
 #include <synapse/errors.hpp>
+#include <synapse/protocol.hpp>
 #include <nlohmann/json.hpp>
 #include <jsoncons/json.hpp>
 #include <jsoncons_ext/jsonschema/jsonschema.hpp>
@@ -22,7 +23,7 @@
 #include <vector>
 
 namespace synapse::detail {
-using schema_catalog = std::map<std::string,nlohmann::json>;
+using schema_catalog = ::synapse::schema_catalog;
 enum class validation_failure_kind { instance_mismatch, invalid_instance, engine_failure };
 struct validation_failure {
     validation_failure_kind kind;
@@ -124,8 +125,8 @@ class registration {
             base = resource_uri(jsoncons::uri(base).resolve(
                 jsoncons::uri(schema.at("$id").get<std::string>()))).string();
             // Retrieval aliases share the canonical resource's anchor namespace.
-            for (auto& [alias,entry] : resources_)
-                if (entry.value == &schema) entry.base = base;
+            for (auto& entry : resources_)
+                if (entry.second.value == &schema) entry.second.base = base;
             const auto [position,inserted] = resources_.emplace(jsoncons::uri(base),resource{&schema,base});
             if (!inserted && position->second.value != &schema)
                 throw policy_error("Duplicate schema resource identifier");

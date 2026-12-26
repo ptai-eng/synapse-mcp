@@ -8,12 +8,14 @@
 #include <cerrno>
 #include <cstddef>
 #include <csignal>
+#include <ctime>
 #include <expected>
 #include <fcntl.h>
 #include <limits>
 #include <memory>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <span>
 #include <stop_token>
 #include <unistd.h>
@@ -45,7 +47,7 @@ class posix_stdio {
         }
 
         static int set_flags(int fd, int flags) noexcept {
-            int result;
+            int result = -1;
             do { result = ::fcntl(fd, F_SETFL, flags); } while (result < 0 && errno == EINTR);
             return result;
         }
@@ -61,17 +63,17 @@ class posix_stdio {
         return std::unexpected(sdk_error{sdk_errc::invalid_state, "Native I/O stopped"});
     }
     static int duplicate(int fd) noexcept {
-        int result;
+        int result = -1;
         do { result = ::fcntl(fd, F_DUPFD_CLOEXEC, 0); } while (result < 0 && errno == EINTR);
         return result;
     }
     static int get_flags(int fd) noexcept {
-        int result;
+        int result = -1;
         do { result = ::fcntl(fd, F_GETFL); } while (result < 0 && errno == EINTR);
         return result;
     }
     static bool make_wake(std::array<int, 2>& wake) noexcept {
-        int result;
+        int result = -1;
         do { result = ::pipe(wake.data()); } while (result < 0 && errno == EINTR);
         if (result < 0) return false;
         for (int fd : wake) {
@@ -83,7 +85,7 @@ class posix_stdio {
     }
     static void wake(int fd) noexcept {
         const char byte = 0;
-        ssize_t result;
+        ssize_t result = 0;
         do { result = ::write(fd, &byte, 1); } while (result < 0 && errno == EINTR);
         // EAGAIN means an earlier wake already makes the pipe readable.
     }

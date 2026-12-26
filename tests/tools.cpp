@@ -1,8 +1,14 @@
 #include <synapse/server.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <condition_variable>
 #include <atomic>
+#include <condition_variable>
+#include <limits>
+#include <map>
 #include <thread>
+#include <type_traits>
+
+static_assert(std::is_same_v<synapse::schema_catalog, std::map<std::string, nlohmann::json>>);
+static_assert(std::is_same_v<synapse::detail::schema_catalog, synapse::schema_catalog>);
 
 namespace {
 using json = nlohmann::json;
@@ -186,4 +192,274 @@ TEST_CASE("M1.tools.list_rejects_cursor", "[M1][tools]") {
   if (rejected.contains("error")) CHECK(rejected["error"]["code"] == -32602);
  }
  s.stop(); REQUIRE(s.wait());
+}
+
+TEST_CASE("v040.tools.shared_schema_catalog_and_lifetime", "[v040][tools][schema_catalog]") {
+ transport t;
+ std::atomic<int> create_calls{0}, update_calls{0}, plain_calls{0};
+ synapse::server s(t);
+
+ {
+  synapse::schema_catalog catalog{
+   {"https://example.invalid/limits", json{
+    {"$id", "https://example.invalid/limits"},
+    {"$defs", {
+     {"positive_int", {{"type", "integer"}, {"minimum", 1}}}
+    }}
+   }},
+   {"https://example.invalid/common", json{
+    {"$id", "https://example.invalid/common"},
+    {"$defs", {
+     {"item_id", {{"type", "string"}, {"pattern", "^[a-z][a-z0-9_-]{2,15}$"}}},
+     {"quota", {
+      {"type", "object"},
+      {"properties", {
+       {"limit", {{"$ref", "https://example.invalid/limits#/$defs/positive_int"}}}
+      }},
+      {"required", json::array({"limit"})},
+      {"additionalProperties", false}
+     }}
+    }}
+   }}
+  };
+
+  synapse::tool create_desc{
+   "create_item",
+   "Create item using shared catalog",
+   json{
+    {"type", "object"},
+    {"properties", {
+     {"id", {{"$ref", "https://example.invalid/common#/$defs/item_id"}}},
+     {"quota", {{"$ref", "https://example.invalid/common#/$defs/quota"}}}
+    }},
+    {"required", json::array({"id", "quota"})},
+    {"additionalProperties", false}
+   }
+  };
+  synapse::tool update_desc{
+   "update_item",
+   "Update item using shared catalog",
+   json{
+    {"type", "object"},
+    {"properties", {
+     {"id", {{"$ref", "https://example.invalid/common#/$defs/item_id"}}},
+     {"retries", {{"$ref", "https://example.invalid/limits#/$defs/positive_int"}}}
+    }},
+    {"required", json::array({"id", "retries"})},
+    {"additionalProperties", false}
+   }
+  };
+
+  REQUIRE(s.register_tool(create_desc, [&](const json& args, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
+   ++create_calls;
+   return synapse::tool_result{args.at("id").get<std::string>()};
+  }, catalog));
+  REQUIRE(s.register_tool(update_desc, [&](const json& args, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
+   ++update_calls;
+   return synapse::tool_result{args.at("id").get<std::string>()};
+  }, catalog));
+
+  // Mutate and clear caller catalog immediately after registration; compiled
+  // validators must own all resolved definitions with zero dangling references.
+  for (auto& entry : catalog) {
+   entry.second = json{{"type", "null"}, {"const", false}};
+  }
+  catalog.clear();
+ }
+
+ // Existing 2-arg overload coexists cleanly with catalog-backed tools.
+ REQUIRE(s.register_tool({"plain", "No catalog", {{"type", "object"}, {"additionalProperties", false}}},
+  [&](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
+   ++plain_calls;
+   return synapse::tool_result{"plain_ok"};
+  }));
+
+ REQUIRE(s.start());
+ ready(t);
+
+ t.message(call(1, "tools/call", {{"name", "create_item"}, {"arguments", {{"id", "item_01"}, {"quota", {{"limit", 5}}}}}}));
+ auto create_ok = t.next();
+ REQUIRE(create_ok.contains("result"));
+ CHECK_FALSE(create_ok["result"].contains("isError"));
+ CHECK(create_ok["result"]["content"][0]["text"] == "item_01");
+
+ t.message(call(2, "tools/call", {{"name", "update_item"}, {"arguments", {{"id", "item_02"}, {"retries", 3}}}}));
+ auto update_ok = t.next();
+ REQUIRE(update_ok.contains("result"));
+ CHECK_FALSE(update_ok["result"].contains("isError"));
+ CHECK(update_ok["result"]["content"][0]["text"] == "item_02");
+
+ t.message(call(3, "tools/call", {{"name", "plain"}, {"arguments", json::object()}}));
+ auto plain_ok = t.next();
+ REQUIRE(plain_ok.contains("result"));
+ CHECK(plain_ok["result"]["content"][0]["text"] == "plain_ok");
+
+ // Invalid nested $ref across catalog schemas reports sanitized pointers and hides raw secrets.
+ t.message(call(4, "tools/call", {{"name", "create_item"}, {"arguments", {{"id", "item_01"}, {"quota", {{"limit", "SECRET_LIMIT"}}}}}}));
+ auto nested_fail = t.next();
+ REQUIRE(nested_fail.contains("result"));
+ CHECK_FALSE(nested_fail.contains("error"));
+ CHECK(nested_fail["result"]["isError"] == true);
+ const auto nested_text = nested_fail["result"]["content"][0]["text"].get<std::string>();
+ CHECK(nested_text.find("instance: /quota/limit") != std::string::npos);
+ CHECK(nested_text.find("schema: /$defs/positive_int/type") != std::string::npos);
+ CHECK(nested_fail.dump().find("SECRET_LIMIT") == std::string::npos);
+
+ t.message(call(5, "tools/call", {{"name", "update_item"}, {"arguments", {{"id", "BAD_SECRET_ID"}, {"retries", 2}}}}));
+ auto pattern_fail = t.next();
+ REQUIRE(pattern_fail.contains("result"));
+ CHECK_FALSE(pattern_fail.contains("error"));
+ CHECK(pattern_fail["result"]["isError"] == true);
+ const auto pattern_text = pattern_fail["result"]["content"][0]["text"].get<std::string>();
+ CHECK(pattern_text.find("instance: /id") != std::string::npos);
+ CHECK(pattern_text.find("schema: /$defs/item_id") != std::string::npos);
+ CHECK(pattern_fail.dump().find("BAD_SECRET_ID") == std::string::npos);
+
+ CHECK(create_calls == 1);
+ CHECK(update_calls == 1);
+ CHECK(plain_calls == 1);
+
+ s.stop();
+ REQUIRE(s.wait());
+}
+
+TEST_CASE("v040.tools.schema_catalog_error_cases", "[v040][tools][schema_catalog]") {
+ transport t;
+ std::atomic<int> healthy_calls{0};
+ synapse::server s(t);
+ auto noop = [&](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
+  return synapse::tool_result{"ok"};
+ };
+
+ // Register one valid baseline tool; failed registrations must leave it intact.
+ REQUIRE(s.register_tool({"healthy", "Healthy", {{"type", "object"}, {"additionalProperties", false}}},
+  [&](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
+   ++healthy_calls;
+   return synapse::tool_result{"healthy_ok"};
+  }));
+
+ // 1. Unresolved $ref.
+ {
+  auto res = s.register_tool(
+   {"unresolved", "Missing ref", {{"type", "object"}, {"properties", {{"x", {{"$ref", "https://example.invalid/missing"}}}}}}},
+   noop, synapse::schema_catalog{});
+  REQUIRE_FALSE(res);
+  CHECK(res.error().code == synapse::sdk_errc::invalid_schema);
+ }
+
+ // 2. Unsupported required $vocabulary (inline and via referenced dialect).
+ {
+  auto inline_vocab = s.register_tool(
+   {"bad_vocab_inline", "Bad vocab", {
+    {"type", "object"},
+    {"$vocabulary", {{"https://example.invalid/unknown-vocab", true}}}
+   }},
+   noop, synapse::schema_catalog{});
+  REQUIRE_FALSE(inline_vocab);
+  CHECK(inline_vocab.error().code == synapse::sdk_errc::invalid_schema);
+
+  const std::string custom_dialect = "https://example.invalid/meta-bad";
+  synapse::schema_catalog bad_dialect_catalog{
+   {custom_dialect, json{
+    {"$schema", "https://json-schema.org/draft/2020-12/schema"},
+    {"$id", custom_dialect},
+    {"$vocabulary", {
+     {"https://json-schema.org/draft/2020-12/vocab/core", true},
+     {"https://example.invalid/unsupported-vocab", true}
+    }}
+   }}
+  };
+  auto dialect_vocab = s.register_tool(
+   {"bad_vocab_dialect", "Bad dialect", {{"$schema", custom_dialect}, {"type", "object"}}},
+   noop, bad_dialect_catalog);
+  REQUIRE_FALSE(dialect_vocab);
+  CHECK(dialect_vocab.error().code == synapse::sdk_errc::invalid_schema);
+ }
+
+ // 3. Invalid / non-representable catalog schemas.
+ {
+  const std::vector<json> bad_schemas{
+   json{{"type", 42}},
+   json{{"const", std::numeric_limits<double>::quiet_NaN()}},
+   json{{"const", std::numeric_limits<double>::infinity()}},
+   json{{"const", json::binary({1, 2, 3})}},
+   json{{"const", std::string(1, static_cast<char>(0xFF))}}
+  };
+  int idx = 0;
+  for (const auto& bad : bad_schemas) {
+   synapse::schema_catalog bad_catalog{{"https://example.invalid/bad", bad}};
+   auto res = s.register_tool(
+    {"bad_cat_" + std::to_string(idx++), "Bad catalog entry", {
+     {"type", "object"},
+     {"properties", {{"x", {{"$ref", "https://example.invalid/bad"}}}}}
+    }},
+    noop, bad_catalog);
+   REQUIRE_FALSE(res);
+   CHECK(res.error().code == synapse::sdk_errc::invalid_schema);
+  }
+ }
+
+ // 4. Duplicate / conflicting $id (tool vs catalog AND two catalog entries).
+ {
+  synapse::schema_catalog dup_with_root{
+   {"https://example.invalid/ext", json{
+    {"$id", "https://example.invalid/shared"},
+    {"type", "string"}
+   }}
+  };
+  auto res1 = s.register_tool(
+   {"dup_root", "Conflicting root $id", {
+    {"$id", "https://example.invalid/shared"},
+    {"type", "object"},
+    {"properties", {{"x", {{"$ref", "https://example.invalid/ext"}}}}}
+   }},
+   noop, dup_with_root);
+  REQUIRE_FALSE(res1);
+  CHECK(res1.error().code == synapse::sdk_errc::invalid_schema);
+
+  synapse::schema_catalog dup_between_entries{
+   {"https://example.invalid/a", json{{"$id", "https://example.invalid/conflict"}, {"type", "string"}}},
+   {"https://example.invalid/b", json{{"$id", "https://example.invalid/conflict"}, {"type", "integer"}}}
+  };
+  auto res2 = s.register_tool(
+   {"dup_entries", "Conflicting catalog $id", {
+    {"type", "object"},
+    {"properties", {
+     {"a", {{"$ref", "https://example.invalid/a"}}},
+     {"b", {{"$ref", "https://example.invalid/b"}}}
+    }}
+   }},
+   noop, dup_between_entries);
+  REQUIRE_FALSE(res2);
+  CHECK(res2.error().code == synapse::sdk_errc::invalid_schema);
+ }
+
+ // 5. Registering with catalog after start() fails with invalid_state.
+ REQUIRE(s.start());
+ {
+  synapse::schema_catalog valid_catalog{
+   {"https://example.invalid/late", json{{"type", "string"}}}
+  };
+  auto late = s.register_tool(
+   {"late_catalog_tool", "Late", {{"type", "object"}, {"properties", {{"x", {{"$ref", "https://example.invalid/late"}}}}}}},
+   noop, valid_catalog);
+  REQUIRE_FALSE(late);
+  CHECK(late.error().code == synapse::sdk_errc::invalid_state);
+ }
+
+ // Verify only the original healthy tool is registered and works.
+ ready(t);
+ t.message(call(1, "tools/list"));
+ auto list = t.next();
+ REQUIRE(list["result"]["tools"].size() == 1);
+ CHECK(list["result"]["tools"][0]["name"] == "healthy");
+
+ t.message(call(2, "tools/call", {{"name", "healthy"}, {"arguments", json::object()}}));
+ auto ok = t.next();
+ REQUIRE(ok.contains("result"));
+ CHECK(ok["result"]["content"][0]["text"] == "healthy_ok");
+ CHECK(healthy_calls == 1);
+
+ s.stop();
+ REQUIRE(s.wait());
 }

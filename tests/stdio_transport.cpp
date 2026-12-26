@@ -10,6 +10,7 @@
 #include <chrono>
 #include <future>
 #include <new>
+#include <random>
 #include <stdexcept>
 #include <vector>
 #include <string>
@@ -771,5 +772,136 @@ TEST_CASE("M1.stdio.crlf_framing_and_limits", "[M1][stdio]") {
         CHECK(reason == synapse::close_reason::eof);
         CHECK(c.output.read_line() == parse_error);
         CHECK(c.output.read_line(20ms).empty());
+    }
+}
+
+TEST_CASE("v040.stdio.framer_seam_and_chunk_properties", "[v040][stdio][framer]") {
+    using namespace synapse::detail;
+
+    SECTION("exceeds_json_depth and parse_json_frame boundaries") {
+        CHECK_FALSE(exceeds_json_depth("", 0));
+        CHECK_FALSE(exceeds_json_depth("42", 0));
+        CHECK(exceeds_json_depth("{}", 0));
+        CHECK(exceeds_json_depth("[]", 0));
+        CHECK_FALSE(exceeds_json_depth("{}", 1));
+        CHECK(exceeds_json_depth("[{}]", 1));
+        CHECK_FALSE(exceeds_json_depth(R"({"s":"[[[[\\\"\\\\"})", 1));
+        CHECK(exceeds_json_depth(R"({"s":"\\"}[[)", 1));
+        CHECK_FALSE(exceeds_json_depth(std::string(64, '[') + std::string(64, ']'), 64));
+        CHECK(exceeds_json_depth(std::string(65, '[') + std::string(65, ']'), 64));
+
+        CHECK(parse_json_frame("", 64).status == frame_parse_status::empty);
+        CHECK(parse_json_frame("[[0]]", 1).status == frame_parse_status::depth_limit);
+        CHECK(parse_json_frame("1e1000", 64).status == frame_parse_status::parse_error);
+        CHECK(parse_json_frame("{bad}", 64).status == frame_parse_status::parse_error);
+        auto ok = parse_json_frame(R"({"ok":1})", 64);
+        REQUIRE(ok.status == frame_parse_status::message);
+        CHECK(ok.value == nlohmann::json{{"ok", 1}});
+        CHECK(parse_error_diagnostic() == nlohmann::json{
+            {"jsonrpc", "2.0"}, {"id", nullptr},
+            {"error", {{"code", -32700}, {"message", "Parse error"}}}
+        });
+    }
+
+    SECTION("max_frame_bytes zero and latched protocol_limit") {
+        stdio_framer framer(0, 64);
+        std::size_t msgs = 0, errs = 0;
+        auto on_msg = [&](const nlohmann::json&) { ++msgs; return true; };
+        auto on_err = [&](const nlohmann::json&) { ++errs; return true; };
+        const std::string_view empty_crlf = "\r\n\n";
+        CHECK(framer.feed(std::span<const char>(empty_crlf.data(), empty_crlf.size()), on_msg, on_err) == framer_status::ok);
+        CHECK(msgs == 0);
+        CHECK(errs == 0);
+        const char ch = 'a';
+        CHECK(framer.feed(std::span<const char>(&ch, 1), on_msg, on_err) == framer_status::protocol_limit);
+        CHECK(framer.limit_exceeded());
+        CHECK(framer.feed(std::span<const char>(empty_crlf.data(), empty_crlf.size()), on_msg, on_err) == framer_status::protocol_limit);
+        CHECK(framer.finish(on_msg, on_err) == framer_status::protocol_limit);
+    }
+
+    SECTION("stop_requested and callback false abort cleanly") {
+        stdio_framer framer(64, 8);
+        const std::string_view data = "{\"a\":1}\n{\"b\":2}\n";
+        std::size_t steps = 0;
+        std::vector<nlohmann::json> msgs;
+        auto status = framer.feed(
+            std::span<const char>(data.data(), data.size()),
+            [&](const nlohmann::json& j) { msgs.push_back(j); return true; },
+            [](const nlohmann::json&) { return true; },
+            [&]() noexcept { return steps++ >= 8; });
+        CHECK(status == framer_status::stopped);
+        REQUIRE(msgs.size() == 1);
+        CHECK(msgs[0] == nlohmann::json{{"a", 1}});
+
+        stdio_framer framer2(64, 8);
+        std::size_t count = 0;
+        auto status2 = framer2.feed(
+            std::span<const char>(data.data(), data.size()),
+            [&](const nlohmann::json&) { ++count; return false; },
+            [](const nlohmann::json&) { return true; });
+        CHECK(status2 == framer_status::stopped);
+        CHECK(count == 1);
+    }
+
+    SECTION("randomized chunk-split invariance property") {
+        struct trace {
+            framer_status status = framer_status::ok;
+            std::vector<nlohmann::json> messages;
+            std::size_t parse_errors = 0;
+            bool operator==(const trace&) const = default;
+        };
+        auto run = [](std::string_view input, std::size_t max_bytes, std::size_t max_depth,
+                      const std::vector<std::size_t>& chunks) {
+            stdio_framer framer(max_bytes, max_depth);
+            trace out;
+            auto on_msg = [&](const nlohmann::json& j) { out.messages.push_back(j); return true; };
+            auto on_err = [&](const nlohmann::json& d) {
+                CHECK(d == parse_error_diagnostic());
+                ++out.parse_errors;
+                return true;
+            };
+            std::size_t pos = 0, idx = 0;
+            while (pos < input.size()) {
+                const std::size_t n = chunks.empty()
+                    ? (input.size() - pos)
+                    : (std::min)(chunks[idx++ % chunks.size()], input.size() - pos);
+                out.status = framer.feed(std::span<const char>(input.data() + pos, n), on_msg, on_err);
+                CHECK(framer.buffered_bytes() <= max_bytes);
+                pos += n;
+                if (out.status != framer_status::ok) break;
+            }
+            if (out.status == framer_status::ok) {
+                out.status = framer.finish(on_msg, on_err);
+                CHECK(framer.buffered_bytes() <= max_bytes);
+            }
+            return out;
+        };
+
+        std::mt19937_64 rng(0x5EED400ULL);
+        const std::vector<std::string> pieces = {
+            R"({"a":1})", R"({"s":"[{\"\\"})", R"([1,2,3])", R"([[0]])",
+            R"({bad})", R"(1e1000)", "   ", "\n", "\r\n", "\r", "\r\r\n",
+            std::string("a\0b", 3), R"({"u":"\u0041"})", ""
+        };
+        const std::array<std::size_t, 5> frame_caps = {7, 8, 16, 32, 128};
+        const std::array<std::size_t, 4> depth_caps = {1, 2, 4, 8};
+
+        for (int trial = 0; trial < 500; ++trial) {
+            std::string stream;
+            const std::size_t count = 1 + (rng() % 12);
+            for (std::size_t i = 0; i < count; ++i) {
+                stream += pieces[rng() % pieces.size()];
+            }
+            const std::size_t max_bytes = frame_caps[rng() % frame_caps.size()];
+            const std::size_t max_depth = depth_caps[rng() % depth_caps.size()];
+            std::vector<std::size_t> random_chunks;
+            for (int c = 0; c < 6; ++c) random_chunks.push_back(1 + (rng() % 17));
+
+            const auto single = run(stream, max_bytes, max_depth, {});
+            const auto varied = run(stream, max_bytes, max_depth, random_chunks);
+            const auto by_one = run(stream, max_bytes, max_depth, {1});
+            REQUIRE(varied == single);
+            REQUIRE(by_one == single);
+        }
     }
 }

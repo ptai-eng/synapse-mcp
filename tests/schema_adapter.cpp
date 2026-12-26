@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <synapse/mcp.hpp>
 #include <synapse/detail/schema_validator.hpp>
 
 #include <algorithm>
@@ -9,9 +10,14 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
+
+static_assert(std::is_same_v<synapse::schema_catalog, std::map<std::string, nlohmann::json>>);
+static_assert(std::is_same_v<synapse::detail::schema_catalog, synapse::schema_catalog>);
 
 namespace {
 using nlohmann::json;
@@ -202,7 +208,7 @@ TEST_CASE("M1.schema.diagnostic_pointer_bounds", "[M1][schema][adapter]") {
         CHECK(schema_backend::diagnostic_pointer(utf8_256 + "x").empty());
         CHECK(schema_backend::diagnostic_pointer(utf8_256 + "\xe4\xb8\xad").empty());
 
-        for (const std::string bad : {
+        for (const std::string& bad : {
                 std::string("/a\0b", 4),
                 std::string("/a\tb"),
                 std::string("/a\nb"),

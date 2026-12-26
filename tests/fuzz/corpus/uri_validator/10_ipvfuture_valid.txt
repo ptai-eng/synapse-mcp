@@ -1,0 +1,1 @@
+app://[v1A.fe80:eth0]/status

@@ -122,7 +122,7 @@ class windows_stdio {
         const auto size = static_cast<DWORD>((std::min)(buffer.size(),
             static_cast<std::size_t>((std::numeric_limits<DWORD>::max)())));
         DWORD count = 0;
-        BOOL success;
+        BOOL success = FALSE;
         if constexpr (Writing) {
             success = ::WriteFile(owner->output, buffer.data(), size, &count, nullptr);
         } else {

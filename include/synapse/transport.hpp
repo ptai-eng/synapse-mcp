@@ -1,6 +1,7 @@
 #pragma once
 
 #include <synapse/detail/native_stdio.hpp>
+#include <synapse/detail/stdio_framer.hpp>
 #include <synapse/server_options.hpp>
 
 #include <algorithm>
@@ -10,9 +11,11 @@
 #endif
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <deque>
 #include <expected>
 #include <functional>
+#include <ios>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -223,7 +226,7 @@ private:
         reader_stop_.request_stop();
     }
     void publish_close() noexcept {
-        close_reason reason;
+        close_reason reason = close_reason::eof;
         {
             std::lock_guard lock(mutex_);
             if (!started_ || !reason_ || close_claimed_) return;
@@ -270,58 +273,25 @@ private:
         if (writer_.joinable()) writer_.join();
         return true;
     }
-    bool excessive_depth(std::string_view line) const noexcept {
-        std::size_t depth = 0;
-        bool quoted = false, escaped = false;
-        for (const auto ch : line) {
-            if (quoted) {
-                if (escaped) escaped = false;
-                else if (ch == '\\') escaped = true;
-                else if (ch == '"') quoted = false;
-            } else if (ch == '"') quoted = true;
-            else if (ch == '{' || ch == '[') {
-                if (depth == options_.max_json_depth) return true;
-                ++depth;
-            } else if ((ch == '}' || ch == ']') && depth) --depth;
-        }
-        return false;
-    }
-    bool frame(std::string_view line) {
-        if (line.empty()) return true;
-        if (excessive_depth(line)) { begin_close(close_reason::protocol_limit); return false; }
-        nlohmann::json value;
-        bool parse_failed = false;
-        try { value = nlohmann::json::parse(line); }
-        catch (const nlohmann::json::parse_error&) { parse_failed = true; }
-        catch (const nlohmann::json::out_of_range& error) {
-            // Only the parser's unrepresentable-number rejection is malformed
-            // input. Other range and allocation failures keep their own path.
-            if (error.id != 406) throw;
-            parse_failed = true;
-        }
-        if (parse_failed) {
-            const auto diagnostic = nlohmann::json{{"jsonrpc", "2.0"}, {"id", nullptr},
-                {"error", {{"code", -32700}, {"message", "Parse error"}}}};
-            if (!send(diagnostic)) { begin_close(close_reason::protocol_limit); return false; }
-            return true;
-        }
-        // Callback exceptions are not JSON parse failures and never produce a
-        // misleading parse-error response containing application details.
-        try { if (message_) message_(value); }
-        catch (...) { begin_close(close_reason::io_error); return false; }
-        return true;
-    }
     void read_loop() {
         std::array<char, 4096> bytes{};
-        std::string line;
-        bool pending_cr = false;
-        auto append_byte = [&](char byte) {
-            if (line.size() == options_.max_frame_bytes) {
+        detail::stdio_framer framer(options_);
+        auto on_message = [this](const nlohmann::json& value) {
+            // Callback exceptions are not JSON parse failures and never produce a
+            // misleading parse-error response containing application details.
+            try { if (message_) message_(value); }
+            catch (...) { begin_close(close_reason::io_error); return false; }
+            return true;
+        };
+        auto on_parse_error = [this](const nlohmann::json& diagnostic) {
+            if (!send(diagnostic)) {
                 begin_close(close_reason::protocol_limit);
                 return false;
             }
-            line.push_back(byte);
             return true;
+        };
+        auto stop_requested = [this]() noexcept {
+            return reader_stop_.stop_requested();
         };
         while (!reader_stop_.stop_requested()) {
             auto count = io_->read_some(bytes, reader_stop_.get_token());
@@ -330,32 +300,23 @@ private:
                 return;
             }
             if (*count == 0) {
-                if (pending_cr) {
-                    if (!append_byte('\r')) return;
-                    pending_cr = false;
+                const auto status = framer.finish(on_message, on_parse_error);
+                if (status == detail::framer_status::protocol_limit) {
+                    begin_close(close_reason::protocol_limit);
+                    return;
                 }
-                if (!line.empty() && !frame(line)) return;
+                if (status == detail::framer_status::stopped) return;
                 begin_close(close_reason::eof);
                 return;
             }
-            for (std::size_t i = 0; i < *count; ++i) {
-                if (reader_stop_.stop_requested()) return;
-                const char ch = bytes[i];
-                if (ch == '\n') {
-                    pending_cr = false;
-                    if (!frame(line)) return;
-                    line.clear();
-                } else if (ch == '\r') {
-                    if (pending_cr && !append_byte('\r')) return;
-                    pending_cr = true;
-                } else {
-                    if (pending_cr) {
-                        if (!append_byte('\r')) return;
-                        pending_cr = false;
-                    }
-                    if (!append_byte(ch)) return;
-                }
+            const auto status = framer.feed(
+                std::span<const char>(bytes.data(), *count),
+                on_message, on_parse_error, stop_requested);
+            if (status == detail::framer_status::protocol_limit) {
+                begin_close(close_reason::protocol_limit);
+                return;
             }
+            if (status == detail::framer_status::stopped) return;
         }
     }
     void write_loop() {

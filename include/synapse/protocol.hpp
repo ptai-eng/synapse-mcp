@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 #include <optional>
@@ -24,7 +25,7 @@ enum class error_code : int {
 
 // JSON-RPC 2.0 Error Object
 struct error {
-    int code;
+    int code = 0;
     std::string message;
     std::optional<nlohmann::json> data;
 
@@ -55,17 +56,17 @@ inline void from_json(const nlohmann::json& j, error& e) {
 }
 
 // JSON-RPC Request/Response IDs can be string, integer, or null
-using json_rpc_id = std::variant<std::string, int64_t, uint64_t, std::nullptr_t>;
+using json_rpc_id = std::variant<std::string, std::int64_t, std::uint64_t, std::nullptr_t>;
 
 namespace detail {
 
 inline json_rpc_id read_json_rpc_id(const nlohmann::json& value) {
     // nlohmann considers unsigned numbers integers too: test unsigned first.
     if (value.is_number_unsigned()) {
-        return value.get<uint64_t>();
+        return value.get<std::uint64_t>();
     }
     if (value.is_number_integer()) {
-        return value.get<int64_t>();
+        return value.get<std::int64_t>();
     }
     if (value.is_string()) {
         return value.get<std::string>();
@@ -181,6 +182,7 @@ inline void from_json(const nlohmann::json& j, response& r) {
 
 // MCP Specific Types (Common)
 using schema = nlohmann::json;
+using schema_catalog = std::map<std::string, nlohmann::json>;
 
 struct tool {
     std::string name;

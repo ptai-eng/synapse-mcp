@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <exception>
 #include <ostream>
 #include <streambuf>
 #include <string>
@@ -24,6 +26,7 @@ class server_policy {
         const std::size_t limit_;
     protected:
         std::streamsize xsputn(const char*, std::streamsize count) override {
+            if (count <= 0) return 0;
             const auto available = limit_ - size_;
             const auto requested = static_cast<std::size_t>(count);
             const auto accepted = (std::min)(available, requested);
@@ -90,4 +93,4 @@ public:
         } catch (const std::exception&) { return false; }
     }
 };
-}
+} // namespace synapse::detail
