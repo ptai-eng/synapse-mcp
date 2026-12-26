@@ -1,0 +1,130 @@
+name: Fuzz Nightly
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: 'Deep fuzzing duration in seconds per target (10 to 3600)'
+        type: number
+        default: 600
+      target:
+        description: 'Fuzz target selection'
+        type: choice
+        default: all
+        options:
+          - all
+          - stdio_framing
+          - message_decoder
+          - uri_validator
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Linux Clang 18 / Nightly libFuzzer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      FUZZ_DURATION_SECONDS: ${{ inputs.duration_seconds || 600 }}
+      FUZZ_TARGET_SELECTION: ${{ inputs.target || 'all' }}
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:symbolize=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision pinned Clang 18 libFuzzer toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang-18 lld-18 libstdc++-14-dev cmake ninja-build ca-certificates git
+          clang++-18 --version | head -n 1 | grep -Eq 'clang version 18\.'
+      - name: Configure and build libFuzzer harnesses
+        run: |
+          set -euo pipefail
+          mkdir -p build/fuzz-nightly/logs
+          cmake -S . -B build/fuzz-nightly/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DSYNAPSE_MCP_BUILD_EXAMPLES=OFF \
+            -DSYNAPSE_MCP_BUILD_TESTS=ON \
+            -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=OFF \
+            -DSYNAPSE_MCP_BUILD_FUZZERS=ON \
+            2>&1 | tee build/fuzz-nightly/logs/configure.log
+          cmake --build build/fuzz-nightly/build \
+            --target synapse_fuzz_stdio_framing synapse_fuzz_message_decoder synapse_fuzz_uri_validator \
+            --parallel 2 2>&1 | tee build/fuzz-nightly/logs/build.log
+      - name: Run deep fuzzing and retain crash or minimized artifacts
+        run: |
+          set -euo pipefail
+          if [[ ! "$FUZZ_DURATION_SECONDS" =~ ^[0-9]+$ ]] || (( FUZZ_DURATION_SECONDS < 10 || FUZZ_DURATION_SECONDS > 3600 )); then
+            echo "Invalid duration_seconds (must be integer 10..3600): ${FUZZ_DURATION_SECONDS}" >&2
+            exit 1
+          fi
+
+          case "$FUZZ_TARGET_SELECTION" in
+            all)
+              targets=(stdio_framing message_decoder uri_validator)
+              ;;
+            stdio_framing|message_decoder|uri_validator)
+              targets=("$FUZZ_TARGET_SELECTION")
+              ;;
+            *)
+              echo "Invalid target selection: ${FUZZ_TARGET_SELECTION}" >&2
+              exit 1
+              ;;
+          esac
+
+          overall_rc=0
+          for target in "${targets[@]}"; do
+            bin="build/fuzz-nightly/build/tests/fuzz/synapse_fuzz_${target}"
+            seed_corpus="tests/fuzz/corpus/${target}"
+            work_corpus="build/fuzz-nightly/corpus/${target}"
+            crash_dir="build/fuzz-nightly/crashes/${target}"
+            min_dir="build/fuzz-nightly/minimized/${target}"
+            log_file="build/fuzz-nightly/logs/fuzz-${target}.log"
+
+            test -x "$bin"
+            test -d "$seed_corpus"
+            mkdir -p "$work_corpus" "$crash_dir" "$min_dir"
+            cp -r "${seed_corpus}/." "$work_corpus/"
+
+            echo "::group::Deep fuzzing ${target} (${FUZZ_DURATION_SECONDS}s)"
+            set +e
+            "$bin" -max_total_time="$FUZZ_DURATION_SECONDS" \
+              -print_final_stats=1 \
+              -artifact_prefix="${crash_dir}/" \
+              "$work_corpus" 2>&1 | tee "$log_file"
+            rc=${PIPESTATUS[0]}
+            set -e
+            echo "::endgroup::"
+
+            if [[ "$rc" -ne 0 ]]; then
+              overall_rc=1
+              echo "Fuzz target ${target} failed with exit code ${rc}" >&2
+            else
+              "$bin" -merge=1 "$min_dir" "$work_corpus" \
+                2>&1 | tee "build/fuzz-nightly/logs/merge-${target}.log"
+            fi
+          done
+
+          exit "$overall_rc"
+      - name: Upload fuzz logs, crashes and minimized corpora
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-nightly-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            build/fuzz-nightly/logs/
+            build/fuzz-nightly/crashes/
+            build/fuzz-nightly/minimized/

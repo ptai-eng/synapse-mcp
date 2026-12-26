@@ -47,7 +47,7 @@ jobs:
           # Trust only this ephemeral job's checkout for provenance/runtime Git.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           apt-get update
-          apt-get install --yes --no-install-recommends cmake ninja-build ca-certificates util-linux
+          apt-get install --yes --no-install-recommends cmake ninja-build ca-certificates util-linux python3
           test "$(g++ -dumpfullversion)" = '14.4.0'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -83,6 +83,7 @@ jobs:
           cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_PROJECT_synapse_mcp_INCLUDE="$PWD/cmake/Sanitizers.cmake" \
             -DSYNAPSE_SANITIZER="$SYNAPSE_SANITIZER" \
+            -DSYNAPSE_MCP_INSTALL=ON \
             -DSYNAPSE_MCP_BUILD_EXAMPLES=ON -DSYNAPSE_MCP_BUILD_TESTS=ON \
             -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=ON 2>&1 | tee build/ci/evidence/configure.log
       - name: Build native applications and tests
@@ -116,6 +117,52 @@ jobs:
             bash build/ci-gate.sh --test-dir build/ci "${filter[@]}" \
               --output-log "$PWD/build/ci/evidence/ctest-${family}.log"
           done
+      - name: Build Release, run CTest, install and verify standalone find_package consumer
+        if: matrix.sanitizer == 'none' && (inputs.failure_probe == '' || inputs.failure_probe == 'none')
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PROJECT_synapse_mcp_INCLUDE="$PWD/cmake/Sanitizers.cmake" \
+            -DSYNAPSE_SANITIZER=none \
+            -DSYNAPSE_MCP_INSTALL=ON \
+            -DSYNAPSE_MCP_BUILD_EXAMPLES=ON -DSYNAPSE_MCP_BUILD_TESTS=ON \
+            -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=ON 2>&1 | tee build/ci/evidence/configure-release.log
+          cmake --build build/ci-release --parallel 2 2>&1 | tee build/ci/evidence/build-release.log
+          bash build/ci-gate.sh --test-dir build/ci-release \
+            --output-log "$PWD/build/ci/evidence/ctest-release.log"
+
+          install_prefix="$PWD/build/ci-install-release"
+          cmake --install build/ci-release --prefix "$install_prefix" 2>&1 | tee build/ci/evidence/install-release.log
+          for forbidden in client.hpp process_transport.hpp sse_transport.hpp; do
+            if find "$install_prefix" -name "$forbidden" | grep -q .; then
+              echo "Deprecated experimental header leaked into install prefix: $forbidden" >&2
+              exit 1
+            fi
+          done
+          notices="${install_prefix}/share/licenses/synapse_mcp/THIRD_PARTY_NOTICES.txt"
+          test -s "$notices"
+          grep -qi 'MIT' "$notices"
+          grep -qi 'Boost' "$notices"
+          grep -qi 'BSD' "$notices"
+          grep -qi 'Unicode' "$notices"
+
+          # Delete build tree before configuring standalone consumer to prove relocatability.
+          cmake -E remove_directory build/ci-release
+          mkdir -p build/ci-findpkg-src
+          cp tests/consumer/main.cpp build/ci-findpkg-src/main.cpp
+          cat > build/ci-findpkg-src/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(synapse_findpkg_consumer LANGUAGES CXX)
+          find_package(synapse_mcp CONFIG REQUIRED)
+          add_executable(synapse_findpkg_consumer main.cpp)
+          target_link_libraries(synapse_findpkg_consumer PRIVATE synapse::mcp)
+          EOF
+          cmake -S build/ci-findpkg-src -B build/ci-findpkg-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$install_prefix" \
+            2>&1 | tee build/ci/evidence/findpkg-release-configure.log
+          cmake --build build/ci-findpkg-release --parallel 2 \
+            2>&1 | tee build/ci/evidence/findpkg-release-build.log
+          ./build/ci-findpkg-release/synapse_findpkg_consumer
       - name: Retain bounded evidence even on failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -200,7 +247,7 @@ jobs:
           echo "::group::Provision build tools inside the pinned container"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           apt-get update < /dev/null
-          apt-get install --yes --no-install-recommends cmake ninja-build ca-certificates util-linux < /dev/null
+          apt-get install --yes --no-install-recommends cmake ninja-build ca-certificates util-linux python3 < /dev/null
           test "$(g++ -dumpfullversion)" = '14.4.0'
           test "$(node --version)" = 'v24.22.1'
           echo "::endgroup::"
@@ -378,6 +425,300 @@ jobs:
             build/ci/Testing/Temporary/
             build/ci/CMakeFiles/CMakeConfigureLog.yaml
 
+  linux-clang:
+    name: Linux Clang 18 / Debug + Release + Security
+    if: inputs.failure_probe == '' || inputs.failure_probe == 'none'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      SYNAPSE_OFFLINE_BASE_IMAGE: gcc:14.4.0@sha256:435c3cbc2ad1c25fbc1684c367808ff0ca2035a1bed56734a40165ab5cd7e3bd
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Install locked development verifiers
+        run: npm --prefix tests/interop ci --ignore-scripts
+      - name: Provision pinned Clang 18 and security tools
+        run: |
+          set -euo pipefail
+          mkdir -p build/ci/evidence
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang-18 clang-tidy-18 lld-18 libstdc++-14-dev cmake ninja-build python3 ca-certificates git
+          clang++-18 --version | head -n 1 | grep -Eq 'clang version 18\.'
+          clang-tidy-18 --version | head -n 2
+          {
+            echo "=== clang++-18 -v ==="
+            clang++-18 -v 2>&1
+            echo "=== clang-tidy-18 --version ==="
+            clang-tidy-18 --version
+          } > build/ci/evidence/clang-toolchain.txt
+      - name: Configure, build and test Clang 18 Debug
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_PROJECT_synapse_mcp_INCLUDE="$PWD/cmake/Sanitizers.cmake" \
+            -DSYNAPSE_SANITIZER=none \
+            -DSYNAPSE_MCP_INSTALL=ON \
+            -DSYNAPSE_MCP_BUILD_EXAMPLES=ON -DSYNAPSE_MCP_BUILD_TESTS=ON \
+            -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=ON 2>&1 | tee build/ci/evidence/configure-debug.log
+          cmake --build build/ci --parallel 2 2>&1 | tee build/ci/evidence/build-debug.log
+          cmake -DSYNAPSE_RECORD_BUILD_DIR="$PWD/build/ci" \
+            -DSYNAPSE_ENVIRONMENT_PROBE="$PWD/build/ci/tests/synapse_interop_environment" \
+            -P cmake/RecordEnvironment.cmake
+          npm --version > build/ci/evidence/npm-version.txt
+          ctest --test-dir build/ci --output-on-failure --no-tests=error \
+            --output-log "$PWD/build/ci/evidence/ctest-clang-debug.log"
+          ctest --test-dir build/ci -R '^synapse\.fuzz\.replay\.' --output-on-failure --no-tests=error \
+            --output-log "$PWD/build/ci/evidence/ctest-fuzz-replay.log"
+      - name: Configure, build, test and install Clang 18 Release with find_package consumer
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/ci-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_PROJECT_synapse_mcp_INCLUDE="$PWD/cmake/Sanitizers.cmake" \
+            -DSYNAPSE_SANITIZER=none \
+            -DSYNAPSE_MCP_INSTALL=ON \
+            -DSYNAPSE_MCP_BUILD_EXAMPLES=ON -DSYNAPSE_MCP_BUILD_TESTS=ON \
+            -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=ON 2>&1 | tee build/ci/evidence/configure-release.log
+          cmake --build build/ci-release --parallel 2 2>&1 | tee build/ci/evidence/build-release.log
+          ctest --test-dir build/ci-release --output-on-failure --no-tests=error \
+            --output-log "$PWD/build/ci/evidence/ctest-clang-release.log"
+
+          install_prefix="$PWD/build/ci-install-release"
+          cmake --install build/ci-release --prefix "$install_prefix" 2>&1 | tee build/ci/evidence/install-release.log
+          for forbidden in client.hpp process_transport.hpp sse_transport.hpp; do
+            if find "$install_prefix" -name "$forbidden" | grep -q .; then
+              echo "Deprecated experimental header leaked into install prefix: $forbidden" >&2
+              exit 1
+            fi
+          done
+          notices="${install_prefix}/share/licenses/synapse_mcp/THIRD_PARTY_NOTICES.txt"
+          test -s "$notices"
+          grep -qi 'MIT' "$notices"
+          grep -qi 'Boost' "$notices"
+          grep -qi 'BSD' "$notices"
+          grep -qi 'Unicode' "$notices"
+
+          cmake -E remove_directory build/ci-release
+          mkdir -p build/ci-findpkg-src
+          cp tests/consumer/main.cpp build/ci-findpkg-src/main.cpp
+          cat > build/ci-findpkg-src/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(synapse_findpkg_consumer LANGUAGES CXX)
+          find_package(synapse_mcp CONFIG REQUIRED)
+          add_executable(synapse_findpkg_consumer main.cpp)
+          target_link_libraries(synapse_findpkg_consumer PRIVATE synapse::mcp)
+          EOF
+          cmake -S build/ci-findpkg-src -B build/ci-findpkg-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_PREFIX_PATH="$install_prefix" \
+            2>&1 | tee build/ci/evidence/findpkg-release-configure.log
+          cmake --build build/ci-findpkg-release --parallel 2 \
+            2>&1 | tee build/ci/evidence/findpkg-release-build.log
+          ./build/ci-findpkg-release/synapse_findpkg_consumer
+      - name: Verify true offline --network none build with read-only /deps mirror
+        run: |
+          set -euo pipefail
+          cmake -E remove_directory build/offline-deps build/offline-work build/offline-docker
+          mkdir -p build/offline-deps build/offline-work build/offline-docker
+          # Create clean bare mirrors from the verified HEAD commits (never working-tree edits).
+          git clone --bare build/ci/_deps/synapse_jsoncons-src build/offline-deps/jsoncons
+          git clone --bare build/ci/_deps/synapse_srell-src build/offline-deps/srell
+
+          cat > build/offline-docker/Dockerfile <<'DOCKERFILE'
+          FROM gcc:14.4.0@sha256:435c3cbc2ad1c25fbc1684c367808ff0ca2035a1bed56734a40165ab5cd7e3bd
+          RUN apt-get update && \
+              apt-get install --yes --no-install-recommends cmake ninja-build ca-certificates && \
+              rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          docker build --iidfile build/offline-docker/image.iid build/offline-docker < /dev/null
+          OFFLINE_IMAGE_ID="$(cat build/offline-docker/image.iid)"
+
+          cat > build/offline-work/run-offline.sh <<'OFFLINE_EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cleanup() {
+            chown -R "${HOST_UID}:${HOST_GID}" /work || true
+          }
+          trap cleanup EXIT
+
+          # Prove /src and /deps are read-only and networking is absent.
+          if touch /deps/.write-probe 2>/dev/null; then
+            echo "FAIL: /deps mirror must be read-only" >&2
+            exit 1
+          fi
+          if touch /src/.write-probe 2>/dev/null; then
+            echo "FAIL: /src must be read-only" >&2
+            exit 1
+          fi
+          if getent hosts github.com >/dev/null 2>&1; then
+            echo "FAIL: network DNS resolution succeeded under --network none" >&2
+            exit 1
+          fi
+
+          git config --global --add safe.directory '*'
+          cmake -S /src -B /work/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSYNAPSE_MCP_INSTALL=ON \
+            -DSYNAPSE_MCP_BUILD_EXAMPLES=ON \
+            -DSYNAPSE_MCP_BUILD_TESTS=OFF \
+            -DSYNAPSE_OFFLINE_DEPS_DIR=/deps
+          cmake --build /work/build --parallel 2
+          cmake --install /work/build --prefix /work/prefix
+
+          for forbidden in client.hpp process_transport.hpp sse_transport.hpp; do
+            if find /work/prefix -name "$forbidden" | grep -q .; then
+              echo "FAIL: deprecated header leaked in offline install: $forbidden" >&2
+              exit 1
+            fi
+          done
+          test -s /work/prefix/share/licenses/synapse_mcp/THIRD_PARTY_NOTICES.txt
+
+          cmake -E remove_directory /work/build
+          mkdir -p /work/consumer-src
+          cp /src/tests/consumer/main.cpp /work/consumer-src/main.cpp
+          cat > /work/consumer-src/CMakeLists.txt <<'CMEOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(synapse_offline_consumer LANGUAGES CXX)
+          find_package(synapse_mcp CONFIG REQUIRED)
+          add_executable(synapse_offline_consumer main.cpp)
+          target_link_libraries(synapse_offline_consumer PRIVATE synapse::mcp)
+          CMEOF
+          cmake -S /work/consumer-src -B /work/consumer-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/work/prefix
+          cmake --build /work/consumer-build --parallel 2
+          /work/consumer-build/synapse_offline_consumer
+          echo "Offline --network none build, install, and find_package consumer PASSED"
+          OFFLINE_EOF
+
+          OFFLINE_DOCKER_ARGS=(
+            --rm
+            --network none
+            --security-opt "no-new-privileges:true"
+            -v "${GITHUB_WORKSPACE}:/src:ro"
+            -v "${GITHUB_WORKSPACE}/build/offline-deps:/deps:ro"
+            -v "${GITHUB_WORKSPACE}/build/offline-work:/work"
+            -e "HOST_UID=$(id -u)"
+            -e "HOST_GID=$(id -g)"
+          )
+          docker run "${OFFLINE_DOCKER_ARGS[@]}" "${OFFLINE_IMAGE_ID}" bash /work/run-offline.sh < /dev/null \
+            2>&1 | tee build/ci/evidence/offline-network-none.log
+      - name: Build libFuzzer targets and run corpus replay plus 30s smoke fuzz
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/ci-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DSYNAPSE_MCP_BUILD_EXAMPLES=OFF -DSYNAPSE_MCP_BUILD_TESTS=ON \
+            -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=OFF -DSYNAPSE_MCP_BUILD_FUZZERS=ON \
+            2>&1 | tee build/ci/evidence/configure-fuzz.log
+          cmake --build build/ci-fuzz \
+            --target synapse_fuzz_stdio_framing synapse_fuzz_message_decoder synapse_fuzz_uri_validator \
+            --parallel 2 2>&1 | tee build/ci/evidence/build-fuzz.log
+
+          for target in stdio_framing message_decoder uri_validator; do
+            bin="build/ci-fuzz/tests/fuzz/synapse_fuzz_${target}"
+            corpus="tests/fuzz/corpus/${target}"
+            work_corpus="build/ci-fuzz/work-corpus/${target}"
+            crash_dir="build/ci/evidence/fuzz-crashes/${target}"
+            test -x "$bin"
+            test -d "$corpus"
+            cmake -E remove_directory "$work_corpus"
+            mkdir -p "$work_corpus" "$crash_dir"
+            cp -r "${corpus}/." "$work_corpus/"
+            "$bin" -runs=0 "$work_corpus" 2>&1 | tee "build/ci/evidence/fuzz-replay-${target}.log"
+            "$bin" -max_total_time=30 -print_final_stats=1 \
+              -artifact_prefix="${crash_dir}/" \
+              "$work_corpus" 2>&1 | tee "build/ci/evidence/fuzz-smoke-${target}.log"
+          done
+      - name: Run clang-tidy-18 baseline over Synapse sources and headers
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+          import sys
+
+          cc_path = pathlib.Path("build/ci/compile_commands.json")
+          entries = json.loads(cc_path.read_text(encoding="utf-8"))
+          repo = pathlib.Path.cwd().resolve()
+          seen = set()
+          targets = []
+          for entry in entries:
+              path = pathlib.Path(entry["file"]).resolve()
+              try:
+                  rel = path.relative_to(repo).as_posix()
+              except ValueError:
+                  continue
+              if rel in ("examples/native_status.cpp", "examples/simple_server.cpp") or rel.startswith("tests/fuzz/"):
+                  if rel not in seen:
+                      seen.add(rel)
+                      targets.append((rel, str(path)))
+
+          required = {"examples/native_status.cpp", "examples/simple_server.cpp"}
+          missing = sorted(required - seen)
+          if missing:
+              raise SystemExit(f"Missing required clang-tidy translation units: {missing}")
+
+          log_path = pathlib.Path("build/ci/evidence/clang-tidy.log")
+          with log_path.open("w", encoding="utf-8") as log:
+              for rel, full_path in sorted(targets):
+                  cmd = ["clang-tidy-18", "-p", "build/ci", "--warnings-as-errors=*", full_path]
+                  print(f"clang-tidy-18: {rel}", flush=True)
+                  proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+                  log.write(f"=== {rel} ===\n{proc.stdout}\n")
+                  if proc.stdout:
+                      print(proc.stdout, end="")
+                  if proc.returncode != 0:
+                      sys.exit(proc.returncode)
+          print(f"clang-tidy-18 passed on {len(targets)} translation units")
+          PY
+      - name: Generate and validate deterministic SPDX 2.3 and CycloneDX 1.5 SBOMs
+        run: |
+          set -euo pipefail
+          python3 scripts/generate_sbom.py \
+            --source-dir . \
+            --output-dir build/ci/evidence/sbom \
+            --format both \
+            --validate
+          python3 scripts/generate_sbom.py \
+            --source-dir . \
+            --output-dir build/ci/sbom-repro \
+            --format both \
+            --validate
+          diff -ru build/ci/evidence/sbom build/ci/sbom-repro
+      - name: Upload deterministic SBOM artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: build/ci/evidence/sbom/
+      - name: Retain bounded evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-clang-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            build/ci/evidence/
+            build/ci/Testing/Temporary/
+            build/ci/CMakeFiles/CMakeConfigureLog.yaml
+
   windows:
     name: Windows 2022 / VS 14.44 / SDK 26100
     if: inputs.failure_probe == '' || inputs.failure_probe == 'none'
@@ -404,11 +745,11 @@ jobs:
           cmake -S . -B build/ci -G 'Visual Studio 17 2022' -A x64 -T 'v143,version=14.44' `
             -DCMAKE_SYSTEM_VERSION=10.0.26100.0 `
             "-DCMAKE_PROJECT_synapse_mcp_INCLUDE=$PWD/cmake/Sanitizers.cmake" `
-            -DSYNAPSE_SANITIZER=none -DSYNAPSE_MCP_BUILD_EXAMPLES=ON `
+            -DSYNAPSE_SANITIZER=none -DSYNAPSE_MCP_INSTALL=ON -DSYNAPSE_MCP_BUILD_EXAMPLES=ON `
             -DSYNAPSE_MCP_BUILD_TESTS=ON -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=ON 2>&1 |
             Tee-Object build/ci/evidence/configure.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build native applications and tests
+      - name: Build native applications and tests (Debug)
         run: |
           cmake --build build/ci --config Debug --parallel 2 2>&1 | Tee-Object build/ci/evidence/build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -420,10 +761,57 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --version | Set-Content build/ci/evidence/npm-version.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run the complete supported profile
+      - name: Run the complete supported profile (Debug)
         run: |
           ctest --test-dir build/ci -C Debug --output-on-failure --no-tests=error `
             --output-log "$PWD/build/ci/evidence/ctest-all.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Release, run CTest, install and verify standalone find_package consumer
+        run: |
+          cmake --build build/ci --config Release --parallel 2 2>&1 | Tee-Object build/ci/evidence/build-release.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/ci -C Release --output-on-failure --no-tests=error `
+            --output-log "$PWD/build/ci/evidence/ctest-release.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $installPrefix = Join-Path $PWD 'build/ci-install-release'
+          cmake --install build/ci --config Release --prefix $installPrefix 2>&1 | Tee-Object build/ci/evidence/install-release.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($forbidden in @('client.hpp', 'process_transport.hpp', 'sse_transport.hpp')) {
+            $leaked = Get-ChildItem -Path $installPrefix -Recurse -Filter $forbidden -ErrorAction SilentlyContinue
+            if ($leaked) {
+              throw "Deprecated experimental header leaked into install prefix: $forbidden"
+            }
+          }
+          $notices = Join-Path $installPrefix 'share/licenses/synapse_mcp/THIRD_PARTY_NOTICES.txt'
+          if (-not (Test-Path $notices) -or (Get-Item $notices).Length -eq 0) {
+            throw "Missing or empty THIRD_PARTY_NOTICES.txt at $notices"
+          }
+          $noticeText = Get-Content -Raw $notices
+          foreach ($token in @('MIT', 'Boost', 'BSD', 'Unicode')) {
+            if ($noticeText -notmatch $token) {
+              throw "THIRD_PARTY_NOTICES.txt missing expected notice token: $token"
+            }
+          }
+
+          New-Item -ItemType Directory -Force build/ci-findpkg-src | Out-Null
+          Copy-Item tests/consumer/main.cpp build/ci-findpkg-src/main.cpp -Force
+          @'
+          cmake_minimum_required(VERSION 3.20)
+          project(synapse_findpkg_consumer LANGUAGES CXX)
+          find_package(synapse_mcp CONFIG REQUIRED)
+          add_executable(synapse_findpkg_consumer main.cpp)
+          target_link_libraries(synapse_findpkg_consumer PRIVATE synapse::mcp)
+          '@ | Set-Content build/ci-findpkg-src/CMakeLists.txt
+
+          cmake -S build/ci-findpkg-src -B build/ci-findpkg-release -G 'Visual Studio 17 2022' -A x64 -T 'v143,version=14.44' `
+            -DCMAKE_SYSTEM_VERSION=10.0.26100.0 "-DCMAKE_PREFIX_PATH=$installPrefix" 2>&1 |
+            Tee-Object build/ci/evidence/findpkg-release-configure.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/ci-findpkg-release --config Release --parallel 2 2>&1 |
+            Tee-Object build/ci/evidence/findpkg-release-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$PWD/build/ci-findpkg-release/Release/synapse_findpkg_consumer.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain bounded evidence even on failure
         if: always()
@@ -436,3 +824,109 @@ jobs:
             build/ci/evidence/
             build/ci/Testing/Temporary/
             build/ci/CMakeFiles/CMakeConfigureLog.yaml
+
+  macos-probe:
+    name: macOS AppleClang / C++23 Probe
+    if: inputs.failure_probe == '' || inputs.failure_probe == 'none'
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run AppleClang C++23 capability probe (<stop_token> and <expected>)
+        id: probe
+        run: |
+          set -euo pipefail
+          mkdir -p build/ci/evidence
+          {
+            echo "=== sw_vers ==="
+            sw_vers
+            echo "=== clang++ --version ==="
+            clang++ --version
+            echo "=== macOS SDK ==="
+            xcrun --show-sdk-version
+          } > build/ci/evidence/macos-toolchain.txt
+
+          set +e
+          cmake -P cmake/ProbeAppleClangCpp23.cmake 2>&1 | tee build/ci/evidence/appleclang-probe.log
+          probe_rc=${PIPESTATUS[0]}
+          set -e
+
+          if [[ "$probe_rc" -eq 0 ]]; then
+            echo "probe_passed=true" >> "$GITHUB_OUTPUT"
+            echo "APPLECLANG_PROBE=SUPPORTED" > build/ci/evidence/appleclang-probe-status.txt
+          else
+            echo "probe_passed=false" >> "$GITHUB_OUTPUT"
+            echo "APPLECLANG_PROBE=UNSUPPORTED" > build/ci/evidence/appleclang-probe-status.txt
+            {
+              echo "## macOS AppleClang C++23 Probe"
+              echo ""
+              echo "- Status: \`APPLECLANG_PROBE=UNSUPPORTED\` (probe exit code \`${probe_rc}\`)."
+              echo "- Policy: Per Constitution §5 and ADR-005, AppleClang support is not claimed unless \`<stop_token>\` and \`<expected>\` pass without undocumented experimental flags."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build Debug and Release, test, install and verify find_package when probe passes
+        if: steps.probe.outputs.probe_passed == 'true'
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/ci-debug -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Debug \
+            -DSYNAPSE_MCP_INSTALL=ON -DSYNAPSE_MCP_BUILD_EXAMPLES=ON \
+            -DSYNAPSE_MCP_BUILD_TESTS=ON -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=OFF \
+            2>&1 | tee build/ci/evidence/configure-debug.log
+          cmake --build build/ci-debug --parallel 2 2>&1 | tee build/ci/evidence/build-debug.log
+          ctest --test-dir build/ci-debug --output-on-failure --no-tests=error \
+            --output-log "$PWD/build/ci/evidence/ctest-macos-debug.log"
+
+          cmake -S . -B build/ci-release -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+            -DSYNAPSE_MCP_INSTALL=ON -DSYNAPSE_MCP_BUILD_EXAMPLES=ON \
+            -DSYNAPSE_MCP_BUILD_TESTS=ON -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=OFF \
+            2>&1 | tee build/ci/evidence/configure-release.log
+          cmake --build build/ci-release --parallel 2 2>&1 | tee build/ci/evidence/build-release.log
+          ctest --test-dir build/ci-release --output-on-failure --no-tests=error \
+            --output-log "$PWD/build/ci/evidence/ctest-macos-release.log"
+
+          install_prefix="$PWD/build/ci-install-release"
+          cmake --install build/ci-release --prefix "$install_prefix" 2>&1 | tee build/ci/evidence/install-release.log
+          for forbidden in client.hpp process_transport.hpp sse_transport.hpp; do
+            if find "$install_prefix" -name "$forbidden" | grep -q .; then
+              echo "Deprecated experimental header leaked into install prefix: $forbidden" >&2
+              exit 1
+            fi
+          done
+          test -s "${install_prefix}/share/licenses/synapse_mcp/THIRD_PARTY_NOTICES.txt"
+
+          cmake -E remove_directory build/ci-release
+          mkdir -p build/ci-findpkg-src
+          cp tests/consumer/main.cpp build/ci-findpkg-src/main.cpp
+          cat > build/ci-findpkg-src/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(synapse_findpkg_consumer LANGUAGES CXX)
+          find_package(synapse_mcp CONFIG REQUIRED)
+          add_executable(synapse_findpkg_consumer main.cpp)
+          target_link_libraries(synapse_findpkg_consumer PRIVATE synapse::mcp)
+          EOF
+          cmake -S build/ci-findpkg-src -B build/ci-findpkg-release -G "Unix Makefiles" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$install_prefix" \
+            2>&1 | tee build/ci/evidence/findpkg-release-configure.log
+          cmake --build build/ci-findpkg-release --parallel 2 \
+            2>&1 | tee build/ci/evidence/findpkg-release-build.log
+          ./build/ci-findpkg-release/synapse_findpkg_consumer
+
+          {
+            echo "## macOS AppleClang C++23 Probe"
+            echo ""
+            echo "- Status: \`APPLECLANG_PROBE=SUPPORTED\`"
+            echo "- Verified: Debug CTest, Release CTest, install notice/exclusion checks, and standalone \`find_package(synapse_mcp CONFIG REQUIRED)\` consumer."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain bounded probe evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: build/ci/evidence/
