@@ -1,5 +1,6 @@
 #pragma once
 
+#include <synapse/detail/base64.hpp>
 #include <synapse/errors.hpp>
 #include <synapse/protocol.hpp>
 

@@ -4,6 +4,8 @@ set(_synapse_fuzz_targets
     stdio_framing
     message_decoder
     uri_validator
+    uri_template
+    cursor_codec
 )
 
 foreach(_name IN LISTS _synapse_fuzz_targets)

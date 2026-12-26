@@ -159,6 +159,14 @@ add_executable(synapse_prompt_tests prompts.cpp)
 target_link_libraries(synapse_prompt_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
 catch_discover_tests(synapse_prompt_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
 
+add_executable(synapse_codecs_pagination_tests codecs_and_pagination.cpp)
+target_link_libraries(synapse_codecs_pagination_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_codecs_pagination_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
+
+add_executable(synapse_uri_template_tests uri_template.cpp)
+target_link_libraries(synapse_uri_template_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_uri_template_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
+
 add_executable(synapse_native_status_tests native_status.cpp)
 target_link_libraries(synapse_native_status_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
 catch_discover_tests(synapse_native_status_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
