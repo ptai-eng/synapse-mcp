@@ -672,6 +672,7 @@ jobs:
           if missing:
               raise SystemExit(f"Missing required clang-tidy translation units: {missing}")
 
+          failed = []
           log_path = pathlib.Path("build/ci/evidence/clang-tidy.log")
           with log_path.open("w", encoding="utf-8") as log:
               for rel, full_path in sorted(targets):
@@ -682,7 +683,9 @@ jobs:
                   if proc.stdout:
                       print(proc.stdout, end="")
                   if proc.returncode != 0:
-                      sys.exit(proc.returncode)
+                      failed.append((rel, proc.returncode))
+          if failed:
+              raise SystemExit(f"clang-tidy-19 failed on: {failed}")
           print(f"clang-tidy-19 passed on {len(targets)} translation units")
           PY
       - name: Generate and validate deterministic SPDX 2.3 and CycloneDX 1.5 SBOMs

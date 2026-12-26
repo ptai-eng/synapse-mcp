@@ -18,7 +18,7 @@ namespace synapse::detail {
 class server_policy {
     const server_options& options_;
     double tokens_;
-    std::chrono::steady_clock::time_point last_{};
+    std::chrono::steady_clock::time_point last_;
     bool clock_started_ = false;
 
     class counting_buffer : public std::streambuf {

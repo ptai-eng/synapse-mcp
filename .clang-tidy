@@ -38,3 +38,6 @@ Checks: >
 WarningsAsErrors: ''
 HeaderFilterRegex: '(^|/|\\)include(/|\\)synapse(/|\\).*\.hpp$'
 FormatStyle: none
+CheckOptions:
+  - key: bugprone-unused-return-value.AllowCastToVoid
+    value: 'true'

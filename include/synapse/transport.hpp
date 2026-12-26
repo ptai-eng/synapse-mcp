@@ -207,7 +207,7 @@ private:
     bool closing_ = false, reader_done_ = true, writer_done_ = true;
     bool close_done_ = true, close_claimed_ = false;
     std::optional<close_reason> reason_;
-    std::chrono::steady_clock::time_point flush_deadline_{};
+    std::chrono::steady_clock::time_point flush_deadline_;
 
     static std::unexpected<sdk_error> failure(sdk_errc code, const char* text) {
         return std::unexpected(sdk_error{code, text});
@@ -230,7 +230,7 @@ private:
             std::lock_guard lock(mutex_);
             if (!started_ || !reason_ || close_claimed_) return std::nullopt;
             close_claimed_ = true;
-            return *reason_;
+            return reason_;
         }();
         if (!reason) return;
         // Always invoke user closure on owned work, so stop() never waits for
