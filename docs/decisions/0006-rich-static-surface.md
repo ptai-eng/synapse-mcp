@@ -1,7 +1,7 @@
 # ADR-006: Rich MCP 2025-11-25 static surface, request_context v2, URI templates, completion, and static pagination
 
-- Status: Accepted for v0.5.0 implementation
-- Date: 2026-12-26
+- Status: Implemented and locally verified (independent full-gate verifier PASS on `17648d8`; hosted CI and release publication pending user approval)
+- Date: 2026-12-26 (local verification updated 2026-12-27)
 - Applies to: Synapse MCP v0.5.0 and subsequent `0.x` releases until superseded
 - Related: [ADR-001](0001-product-and-protocol.md), [ADR-002](0002-runtime-ownership.md), [ADR-003](0003-schema-validation.md), [ADR-004](0004-schema-qualification-corrections.md), [ADR-005](0005-packaging-platforms-security-policy.md), [constitution](../../.specify/memory/constitution.md), [ROADMAP](../../ROADMAP.md)
 
