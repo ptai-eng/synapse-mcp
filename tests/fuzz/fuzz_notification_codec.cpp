@@ -31,9 +31,22 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         fuzz_check(parsed_level == synapse::detail::parse_log_level(raw));
         if (parsed_level.has_value()) {
             fuzz_check(synapse::detail::valid_log_level(*parsed_level));
-            fuzz_check(synapse::detail::log_level_name(*parsed_level) == raw);
+            const auto name = synapse::detail::log_level_name(*parsed_level);
+            fuzz_check(name.has_value() && *name == raw);
             fuzz_check(synapse::detail::log_level_enabled(*parsed_level, *parsed_level));
             fuzz_check(synapse::detail::log_level_enabled(*parsed_level, synapse::log_level::debug));
+        }
+
+        // Exercise list_changed encoder across all categories.
+        for (const auto cat : {
+                 synapse::detail::list_changed_category::tools,
+                 synapse::detail::list_changed_category::resources,
+                 synapse::detail::list_changed_category::prompts,
+             }) {
+            const auto lc = synapse::detail::encode_list_changed_notification(cat);
+            fuzz_check(lc.at("jsonrpc") == "2.0");
+            fuzz_check(lc.at("method").is_string());
+            fuzz_check(!lc.contains("params"));
         }
 
         // 2. Parse as bounded JSON frame and exercise all v0.6.0 untrusted param parsers.
@@ -49,8 +62,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             fuzz_check(synapse::detail::valid_log_level(*set_level));
             fuzz_check(frame.value.is_object());
             fuzz_check(frame.value.contains("level") && frame.value.at("level").is_string());
-            fuzz_check(synapse::detail::log_level_name(*set_level) ==
-                       frame.value.at("level").get<std::string_view>());
+            const auto name = synapse::detail::log_level_name(*set_level);
+            fuzz_check(name.has_value() && *name == frame.value.at("level").get<std::string_view>());
         }
 
         // 2b. resources/subscribe and resources/unsubscribe params parser.
@@ -59,9 +72,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             fuzz_check(frame.value.is_object());
             fuzz_check(synapse::detail::valid_resource_uri(*sub_uri));
             const auto updated = synapse::detail::encode_resource_updated_notification(*sub_uri);
-            fuzz_check(updated.at("jsonrpc") == "2.0");
-            fuzz_check(updated.at("method") == "notifications/resources/updated");
-            fuzz_check(updated.at("params").at("uri") == *sub_uri);
+            fuzz_check(updated.has_value());
+            fuzz_check(updated->at("jsonrpc") == "2.0");
+            fuzz_check(updated->at("method") == "notifications/resources/updated");
+            fuzz_check(updated->at("params").at("uri") == *sub_uri);
         }
 
         // 2c. _meta.progressToken parser & notifications/progress encoder.
@@ -75,7 +89,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         synapse::detail::server_policy policy(policy_opts);
         const synapse::request_context ctx{.id = std::int64_t{1}, .stop = {}};
 
-        if (parsed_tok.valid && parsed_tok.token.has_value()) {
+        if (parsed_tok.status == synapse::detail::progress_token_status::present &&
+            parsed_tok.token.has_value()) {
             const auto ok_prog = synapse::detail::encode_progress_notification(
                 *parsed_tok.token, 1.0, 2.0, raw.substr(0, size > 64 ? 64 : size), policy, ctx);
             if (ok_prog.has_value()) {
@@ -108,10 +123,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const auto encoded_log = synapse::detail::encode_log_notification(
             level, logger_slice, frame.value, policy, ctx);
         if (encoded_log.has_value()) {
+            const auto expected_name = synapse::detail::log_level_name(level);
+            fuzz_check(expected_name.has_value());
             fuzz_check(encoded_log->at("jsonrpc") == "2.0");
             fuzz_check(encoded_log->at("method") == "notifications/message");
-            fuzz_check(encoded_log->at("params").at("level") ==
-                       synapse::detail::log_level_name(level));
+            fuzz_check(encoded_log->at("params").at("level") == *expected_name);
             fuzz_check(encoded_log->at("params").contains("data"));
             fuzz_check(synapse::detail::valid_structured_json(encoded_log->at("params").at("data")));
             if (encoded_log->at("params").contains("logger")) {

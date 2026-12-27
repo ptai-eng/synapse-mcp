@@ -1,0 +1,1800 @@
+{
+  "schemaVersion": "1.0",
+  "runId": "5f305497-1146-4ecc-b8cf-2f6ede6e83a0",
+  "status": "passed",
+  "startedAt": "2026-12-27T06:43:37.439653Z",
+  "finishedAt": "2026-12-27T06:43:37.521312Z",
+  "host": "python-mcp-sdk",
+  "lineageNote": "Independent Python MCP SDK implementation (distinct language, transport, and Pydantic JSON-RPC codec from the TypeScript SDK)",
+  "evidence": {
+    "host": "python-mcp-sdk",
+    "server": "native_status",
+    "binarySHA256": "174acbb27669bd0ed497ad3bb456c69a43834e637fba83576c5137319cb21983",
+    "pythonVersion": "3.13.17",
+    "mcpSdkVersion": "2.4.1",
+    "os": "linux x86_64 6.18.33.1-microsoft-standard-WSL2",
+    "compiler": "GNU 15.2.0",
+    "standardLibrary": "libstdc++ __GLIBCXX__=20260321",
+    "sourceCommit": "293285e",
+    "negotiatedRevision": "2025-11-25"
+  },
+  "checks": {
+    "initialize": {
+      "protocolVersion": "2025-11-25",
+      "serverInfo": {
+        "name": "native-status",
+        "version": "0.6.0",
+        "title": "Synapse Native Status Server",
+        "websiteUrl": "https://github.com/ptai-eng/synapse-mcp",
+        "iconCount": 1
+      },
+      "hasInstructions": true,
+      "capabilities": [
+        "tools",
+        "resources",
+        "prompts",
+        "logging",
+        "completions"
+      ]
+    },
+    "notifications": {
+      "progressCount": 3,
+      "logWarningCount": 1,
+      "resourceUpdateUris": [
+        "app://status"
+      ],
+      "toolListChangedCount": 2,
+      "resourceListChangedCount": 0
+    },
+    "tools": {
+      "toolName": "app.status",
+      "hasOutputSchema": true,
+      "readOnlyHint": true,
+      "iconCount": 1,
+      "handledOperations": 1,
+      "counterScope": "app.status tool invocations",
+      "fallbackMatchesStructured": true
+    },
+    "resources": {
+      "staticUris": [
+        "app://badge.png",
+        "app://status"
+      ],
+      "templateUris": [
+        "app://metrics/{section}"
+      ],
+      "badgeByteLength": 68,
+      "badgePngMagicVerified": true,
+      "metricsSection": "runtime"
+    },
+    "prompts": {
+      "promptName": "explain_status",
+      "title": "Explain Application Status",
+      "arguments": [
+        "style"
+      ],
+      "defaultMessageCount": 1,
+      "detailedMessageCount": 2,
+      "detailedEmbeddedResourceUri": "app://status"
+    },
+    "completions": {
+      "resourceValues": [
+        "runtime"
+      ],
+      "promptValues": [
+        "brief",
+        "detailed"
+      ]
+    },
+    "pagination": {
+      "pageSize": 1,
+      "page1Uris": [
+        "app://badge.png"
+      ],
+      "page1NextCursorLength": 32,
+      "page2Uris": [
+        "app://status"
+      ],
+      "page2NextCursor": null,
+      "combinedUris": [
+        "app://badge.png",
+        "app://status"
+      ],
+      "resourceListChangedCount": 2
+    }
+  },
+  "negativeControls": {
+    "invalidCursorErrorCode": -32602,
+    "invalidCursorMessage": "Invalid pagination cursor",
+    "invalidCursorExchange": [
+      {
+        "session": "paginated",
+        "direction": "client",
+        "message": {
+          "jsonrpc": "2.0",
+          "id": 8,
+          "method": "resources/list",
+          "params": {
+            "cursor": "invalid-cursor"
+          }
+        },
+        "negativeControl": "invalid-cursor"
+      },
+      {
+        "session": "paginated",
+        "direction": "server",
+        "negativeControl": "invalid-cursor",
+        "message": {
+          "jsonrpc": "2.0",
+          "id": 8,
+          "error": {
+            "code": -32602,
+            "message": "Invalid pagination cursor"
+          }
+        }
+      }
+    ],
+    "staleCursorErrorCode": -32602,
+    "staleCursorMessage": "Invalid pagination cursor",
+    "staleCursorExchange": [
+      {
+        "session": "paginated",
+        "direction": "client",
+        "message": {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "method": "resources/list",
+          "params": {
+            "cursor": "U0MBAgAAAAAAAAAAAAAAAAAAAAHXdaFF"
+          }
+        },
+        "negativeControl": "stale-cursor"
+      },
+      {
+        "session": "paginated",
+        "direction": "server",
+        "negativeControl": "stale-cursor",
+        "message": {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "error": {
+            "code": -32602,
+            "message": "Invalid pagination cursor"
+          }
+        }
+      }
+    ]
+  },
+  "transcript": [
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "synapse-python-interop",
+            "version": "0.6.0"
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list"
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "tools": [
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": false,
+                "title": "Mutate Dynamic Surface"
+              },
+              "description": "Apply deterministic dynamic registry mutations or resource update notifications",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "add_tool",
+                      "remove_tool",
+                      "add_resource",
+                      "remove_resource",
+                      "notify_status"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "type": "object"
+              },
+              "name": "app.mutate_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "applied": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action",
+                  "applied"
+                ],
+                "type": "object"
+              },
+              "title": "Dynamic Capability Mutation Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Emit Progress and Logs"
+              },
+              "description": "Emit deterministic progress notifications and RFC 5424 diagnostic logs",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logger": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "steps": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "name": "app.progress_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logs_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "progress_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "steps",
+                  "progress_emitted",
+                  "logs_emitted"
+                ],
+                "type": "object"
+              },
+              "title": "Progress and Log Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Read Status"
+              },
+              "description": "Read the current application status",
+              "icons": [
+                {
+                  "mimeType": "image/png",
+                  "sizes": [
+                    "1x1"
+                  ],
+                  "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "theme": "light"
+                }
+              ],
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "name": "app.status",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "counter_scope": {
+                    "type": "string"
+                  },
+                  "handled_operations": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "uptime_ms": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "uptime_ms",
+                  "handled_operations",
+                  "counter_scope"
+                ],
+                "type": "object"
+              },
+              "title": "Application Status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "resources/subscribe",
+        "params": {
+          "uri": "app://status"
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {}
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+          "name": "app.status",
+          "arguments": {}
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/resources/updated",
+        "params": {
+          "uri": "app://status"
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "result": {
+          "content": [
+            {
+              "text": "{\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":1,\"uptime_ms\":5}",
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "counter_scope": "app.status tool invocations",
+            "handled_operations": 1,
+            "uptime_ms": 5
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "resources/unsubscribe",
+        "params": {
+          "uri": "app://status"
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {}
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": {
+          "name": "app.mutate_demo",
+          "arguments": {
+            "action": "notify_status"
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "result": {
+          "content": [
+            {
+              "text": "{\"action\":\"notify_status\",\"applied\":false}",
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "action": "notify_status",
+            "applied": false
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "logging/setLevel",
+        "params": {
+          "level": "warning"
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "result": {}
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+          "name": "app.progress_demo",
+          "arguments": {
+            "steps": 3,
+            "logger": "python-interop"
+          },
+          "_meta": {
+            "progressToken": 8
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {
+          "message": "step 1/3",
+          "progress": 1.0,
+          "progressToken": 8,
+          "total": 3.0
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {
+          "message": "step 2/3",
+          "progress": 2.0,
+          "progressToken": 8,
+          "total": 3.0
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {
+          "message": "step 3/3",
+          "progress": 3.0,
+          "progressToken": 8,
+          "total": 3.0
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/message",
+        "params": {
+          "data": {
+            "event": "progress_demo_warning",
+            "steps": 3
+          },
+          "level": "warning",
+          "logger": "python-interop"
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "result": {
+          "content": [
+            {
+              "text": "{\"logs_emitted\":1,\"progress_emitted\":3,\"steps\":3}",
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "logs_emitted": 1,
+            "progress_emitted": 3,
+            "steps": 3
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+          "name": "app.mutate_demo",
+          "arguments": {
+            "action": "add_tool"
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/tools/list_changed"
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "result": {
+          "content": [
+            {
+              "text": "{\"action\":\"add_tool\",\"applied\":true}",
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "action": "add_tool",
+            "applied": true
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/list"
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "result": {
+          "tools": [
+            {
+              "description": "Dynamically registered ping tool",
+              "inputSchema": {
+                "additionalProperties": false,
+                "type": "object"
+              },
+              "name": "app.dynamic_ping",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "dynamic": {
+                    "type": "boolean"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "dynamic",
+                  "ok"
+                ],
+                "type": "object"
+              },
+              "title": "Dynamic Ping"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": false,
+                "title": "Mutate Dynamic Surface"
+              },
+              "description": "Apply deterministic dynamic registry mutations or resource update notifications",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "add_tool",
+                      "remove_tool",
+                      "add_resource",
+                      "remove_resource",
+                      "notify_status"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "type": "object"
+              },
+              "name": "app.mutate_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "applied": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action",
+                  "applied"
+                ],
+                "type": "object"
+              },
+              "title": "Dynamic Capability Mutation Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Emit Progress and Logs"
+              },
+              "description": "Emit deterministic progress notifications and RFC 5424 diagnostic logs",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logger": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "steps": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "name": "app.progress_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logs_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "progress_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "steps",
+                  "progress_emitted",
+                  "logs_emitted"
+                ],
+                "type": "object"
+              },
+              "title": "Progress and Log Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Read Status"
+              },
+              "description": "Read the current application status",
+              "icons": [
+                {
+                  "mimeType": "image/png",
+                  "sizes": [
+                    "1x1"
+                  ],
+                  "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "theme": "light"
+                }
+              ],
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "name": "app.status",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "counter_scope": {
+                    "type": "string"
+                  },
+                  "handled_operations": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "uptime_ms": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "uptime_ms",
+                  "handled_operations",
+                  "counter_scope"
+                ],
+                "type": "object"
+              },
+              "title": "Application Status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": {
+          "name": "app.dynamic_ping",
+          "arguments": {}
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "result": {
+          "content": [
+            {
+              "text": "{\"dynamic\":true,\"ok\":true}",
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "dynamic": true,
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {
+          "name": "app.mutate_demo",
+          "arguments": {
+            "action": "remove_tool"
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/tools/list_changed"
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "result": {
+          "content": [
+            {
+              "text": "{\"action\":\"remove_tool\",\"applied\":true}",
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "action": "remove_tool",
+            "applied": true
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 13,
+        "method": "tools/list"
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 13,
+        "result": {
+          "tools": [
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": false,
+                "title": "Mutate Dynamic Surface"
+              },
+              "description": "Apply deterministic dynamic registry mutations or resource update notifications",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "add_tool",
+                      "remove_tool",
+                      "add_resource",
+                      "remove_resource",
+                      "notify_status"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "type": "object"
+              },
+              "name": "app.mutate_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "applied": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action",
+                  "applied"
+                ],
+                "type": "object"
+              },
+              "title": "Dynamic Capability Mutation Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Emit Progress and Logs"
+              },
+              "description": "Emit deterministic progress notifications and RFC 5424 diagnostic logs",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logger": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "steps": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "name": "app.progress_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logs_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "progress_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "steps",
+                  "progress_emitted",
+                  "logs_emitted"
+                ],
+                "type": "object"
+              },
+              "title": "Progress and Log Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Read Status"
+              },
+              "description": "Read the current application status",
+              "icons": [
+                {
+                  "mimeType": "image/png",
+                  "sizes": [
+                    "1x1"
+                  ],
+                  "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "theme": "light"
+                }
+              ],
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "name": "app.status",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "counter_scope": {
+                    "type": "string"
+                  },
+                  "handled_operations": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "uptime_ms": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "uptime_ms",
+                  "handled_operations",
+                  "counter_scope"
+                ],
+                "type": "object"
+              },
+              "title": "Application Status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 14,
+        "method": "resources/list"
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 14,
+        "result": {
+          "resources": [
+            {
+              "description": "Binary 1x1 PNG status badge",
+              "mimeType": "image/png",
+              "name": "Status badge",
+              "size": 68,
+              "title": "Status Badge PNG",
+              "uri": "app://badge.png"
+            },
+            {
+              "description": "A snapshot of the application state",
+              "mimeType": "application/json",
+              "name": "Application status",
+              "title": "Status Snapshot",
+              "uri": "app://status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 15,
+        "method": "resources/templates/list"
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 15,
+        "result": {
+          "resourceTemplates": [
+            {
+              "description": "Read a named metrics section (runtime or counters)",
+              "mimeType": "application/json",
+              "name": "Application metrics section",
+              "title": "Runtime Metrics Section",
+              "uriTemplate": "app://metrics/{section}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 16,
+        "method": "resources/read",
+        "params": {
+          "uri": "app://status"
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 16,
+        "result": {
+          "contents": [
+            {
+              "mimeType": "application/json",
+              "text": "{\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":1,\"uptime_ms\":40}",
+              "uri": "app://status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 17,
+        "method": "resources/read",
+        "params": {
+          "uri": "app://badge.png"
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 17,
+        "result": {
+          "contents": [
+            {
+              "blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "mimeType": "image/png",
+              "uri": "app://badge.png"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 18,
+        "method": "resources/read",
+        "params": {
+          "uri": "app://metrics/runtime"
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 18,
+        "result": {
+          "contents": [
+            {
+              "mimeType": "application/json",
+              "text": "{\"section\":\"runtime\",\"uptime_ms\":42}",
+              "uri": "app://metrics/runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 19,
+        "method": "prompts/list"
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 19,
+        "result": {
+          "prompts": [
+            {
+              "arguments": [
+                {
+                  "description": "Explanation style (brief or detailed)",
+                  "name": "style",
+                  "required": false,
+                  "title": "Output Style"
+                }
+              ],
+              "description": "Explain the current application status",
+              "name": "explain_status",
+              "title": "Explain Application Status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 20,
+        "method": "prompts/get",
+        "params": {
+          "name": "explain_status",
+          "arguments": {}
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 20,
+        "result": {
+          "messages": [
+            {
+              "content": {
+                "text": "Explain this application status: {\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":1,\"uptime_ms\":43}",
+                "type": "text"
+              },
+              "role": "user"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 21,
+        "method": "prompts/get",
+        "params": {
+          "name": "explain_status",
+          "arguments": {
+            "style": "detailed"
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 21,
+        "result": {
+          "messages": [
+            {
+              "content": {
+                "text": "Explain this application status: {\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":1,\"uptime_ms\":44}",
+                "type": "text"
+              },
+              "role": "user"
+            },
+            {
+              "content": {
+                "resource": {
+                  "mimeType": "application/json",
+                  "text": "{\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":1,\"uptime_ms\":44}",
+                  "uri": "app://status"
+                },
+                "type": "resource"
+              },
+              "role": "assistant"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 22,
+        "method": "completion/complete",
+        "params": {
+          "ref": {
+            "type": "ref/resource",
+            "uri": "app://metrics/{section}"
+          },
+          "argument": {
+            "name": "section",
+            "value": "r"
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 22,
+        "result": {
+          "completion": {
+            "hasMore": false,
+            "total": 1,
+            "values": [
+              "runtime"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 23,
+        "method": "completion/complete",
+        "params": {
+          "ref": {
+            "type": "ref/prompt",
+            "name": "explain_status"
+          },
+          "argument": {
+            "name": "style",
+            "value": ""
+          },
+          "context": {
+            "arguments": {
+              "section": "runtime"
+            }
+          }
+        }
+      }
+    },
+    {
+      "session": "main",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 23,
+        "result": {
+          "completion": {
+            "hasMore": false,
+            "total": 2,
+            "values": [
+              "brief",
+              "detailed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {},
+          "clientInfo": {
+            "name": "synapse-python-interop",
+            "version": "0.6.0"
+          }
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "resources/list"
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "nextCursor": "U0MBAgAAAAAAAAAAAAAAAAAAAAHXdaFF",
+          "resources": [
+            {
+              "description": "Binary 1x1 PNG status badge",
+              "mimeType": "image/png",
+              "name": "Status badge",
+              "size": 68,
+              "title": "Status Badge PNG",
+              "uri": "app://badge.png"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "resources/list",
+        "params": {
+          "cursor": "U0MBAgAAAAAAAAAAAAAAAAAAAAHXdaFF"
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+          "resources": [
+            {
+              "description": "A snapshot of the application state",
+              "mimeType": "application/json",
+              "name": "Application status",
+              "title": "Status Snapshot",
+              "uri": "app://status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+          "name": "app.mutate_demo",
+          "arguments": {
+            "action": "add_resource"
+          }
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/resources/list_changed"
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "result": {
+          "content": [
+            {
+              "text": "{\"action\":\"add_resource\",\"applied\":true}",
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "action": "add_resource",
+            "applied": true
+          }
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/list"
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {
+          "nextCursor": "U0MBAQAAAAAAAAAAAAAAAAAAAAGE7_rB",
+          "tools": [
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": false,
+                "title": "Mutate Dynamic Surface"
+              },
+              "description": "Apply deterministic dynamic registry mutations or resource update notifications",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "add_tool",
+                      "remove_tool",
+                      "add_resource",
+                      "remove_resource",
+                      "notify_status"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "type": "object"
+              },
+              "name": "app.mutate_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "applied": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action",
+                  "applied"
+                ],
+                "type": "object"
+              },
+              "title": "Dynamic Capability Mutation Demo"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "resources/list",
+        "params": {
+          "cursor": "U0MBAgAAAAAAAAAAAAAAAAAAAAHXdaFF"
+        }
+      },
+      "negativeControl": "stale-cursor"
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "negativeControl": "stale-cursor",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "error": {
+          "code": -32602,
+          "message": "Invalid pagination cursor"
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "app.mutate_demo",
+          "arguments": {
+            "action": "remove_resource"
+          }
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/resources/list_changed"
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "result": {
+          "content": [
+            {
+              "text": "{\"action\":\"remove_resource\",\"applied\":true}",
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "action": "remove_resource",
+            "applied": true
+          }
+        }
+      }
+    },
+    {
+      "session": "paginated",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "resources/list",
+        "params": {
+          "cursor": "invalid-cursor"
+        }
+      },
+      "negativeControl": "invalid-cursor"
+    },
+    {
+      "session": "paginated",
+      "direction": "server",
+      "negativeControl": "invalid-cursor",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "error": {
+          "code": -32602,
+          "message": "Invalid pagination cursor"
+        }
+      }
+    }
+  ]
+}

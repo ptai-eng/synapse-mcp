@@ -1,0 +1,2517 @@
+{
+  "schemaVersion": "1.0",
+  "runId": "0df5ec40-cdd7-4902-95de-1203352bf30e",
+  "status": "passed",
+  "startedAt": "2026-12-27T06:43:37.667Z",
+  "finishedAt": "2026-12-27T06:43:41.848Z",
+  "host": "mcp-inspector-cli",
+  "lineageNote": "MCP Inspector 2.12.0 CLI shares upstream TypeScript MCP SDK lineage (@modelcontextprotocol/client 2.3.1 bundled inside Inspector, sharing lineage with the workspace @modelcontextprotocol/client 2.4.0 harness); per Constitution §5, this run provides real Inspector CLI/UX host validation while the Python MCP SDK provides the independent-codec second host.",
+  "evidence": {
+    "host": "mcp-inspector-cli",
+    "server": "native_status",
+    "binarySHA256": "174acbb27669bd0ed497ad3bb456c69a43834e637fba83576c5137319cb21983",
+    "node": "v24.22.1",
+    "inspectorVersion": "2.12.0",
+    "inspectorClientSdkVersion": "2.3.1",
+    "workspaceClientSdkVersion": "2.4.0",
+    "os": "linux x64 6.18.33.1-microsoft-standard-WSL2",
+    "compiler": "GNU 15.2.0",
+    "standardLibrary": "libstdc++ __GLIBCXX__=20260321",
+    "sourceCommit": "293285e",
+    "negotiatedRevision": "2025-11-25"
+  },
+  "cliCapabilities": {
+    "protocolEra": "legacy",
+    "exercisedMethods": [
+      "initialize",
+      "tools/list",
+      "tools/call",
+      "resources/list",
+      "resources/templates/list",
+      "resources/read",
+      "prompts/list",
+      "prompts/get",
+      "logging/setLevel"
+    ],
+    "unsupportedCliMethods": [
+      "completion/complete"
+    ],
+    "note": "MCP Inspector 2.12.0 --cli ONE_SHOT_METHODS supports initialize, tools/list, tools/call, resources/list, resources/read, resources/templates/list, prompts/list, prompts/get, logging/setLevel, skills/list, skills/get, and resources/directory/read; completion/complete is not exposed as a --cli one-shot method and is verified via the independent Python MCP SDK harness."
+  },
+  "invocations": [
+    {
+      "index": 0,
+      "label": "initialize",
+      "method": "initialize",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "initialize"
+      ],
+      "exitCode": 0,
+      "output": {
+        "serverInfo": {
+          "name": "native-status",
+          "title": "Synapse Native Status Server",
+          "icons": [
+            {
+              "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "mimeType": "image/png",
+              "sizes": [
+                "1x1"
+              ],
+              "theme": "light"
+            }
+          ],
+          "version": "0.6.0",
+          "websiteUrl": "https://github.com/ptai-eng/synapse-mcp",
+          "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations"
+        },
+        "protocolVersion": "2025-11-25",
+        "capabilities": {
+          "logging": {},
+          "completions": {},
+          "prompts": {
+            "listChanged": true
+          },
+          "resources": {
+            "subscribe": true,
+            "listChanged": true
+          },
+          "tools": {
+            "listChanged": true
+          }
+        },
+        "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates."
+      }
+    },
+    {
+      "index": 1,
+      "label": "tools/list",
+      "method": "tools/list",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "tools/list"
+      ],
+      "exitCode": 0,
+      "output": {
+        "tools": [
+          {
+            "name": "app.mutate_demo",
+            "title": "Dynamic Capability Mutation Demo",
+            "description": "Apply deterministic dynamic registry mutations or resource update notifications",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "enum": [
+                    "add_tool",
+                    "remove_tool",
+                    "add_resource",
+                    "remove_resource",
+                    "notify_status"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "applied": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "action",
+                "applied"
+              ],
+              "additionalProperties": false
+            },
+            "annotations": {
+              "title": "Mutate Dynamic Surface",
+              "readOnlyHint": false,
+              "destructiveHint": false,
+              "idempotentHint": false,
+              "openWorldHint": false
+            }
+          },
+          {
+            "name": "app.progress_demo",
+            "title": "Progress and Log Demo",
+            "description": "Emit deterministic progress notifications and RFC 5424 diagnostic logs",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "logger": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "steps": {
+                  "maximum": 10,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "logs_emitted": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "progress_emitted": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "steps": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "steps",
+                "progress_emitted",
+                "logs_emitted"
+              ],
+              "additionalProperties": false
+            },
+            "annotations": {
+              "title": "Emit Progress and Logs",
+              "readOnlyHint": true,
+              "destructiveHint": false,
+              "idempotentHint": true,
+              "openWorldHint": false
+            }
+          },
+          {
+            "name": "app.status",
+            "title": "Application Status",
+            "icons": [
+              {
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "theme": "light"
+              }
+            ],
+            "description": "Read the current application status",
+            "inputSchema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "counter_scope": {
+                  "type": "string"
+                },
+                "handled_operations": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "uptime_ms": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "uptime_ms",
+                "handled_operations",
+                "counter_scope"
+              ],
+              "additionalProperties": false
+            },
+            "annotations": {
+              "title": "Read Status",
+              "readOnlyHint": true,
+              "destructiveHint": false,
+              "idempotentHint": false,
+              "openWorldHint": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "index": 2,
+      "label": "tools/call app.status",
+      "method": "tools/call",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "tools/call",
+        "--tool-name",
+        "app.status"
+      ],
+      "exitCode": 0,
+      "output": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":1,\"uptime_ms\":18}"
+          }
+        ],
+        "structuredContent": {
+          "counter_scope": "app.status tool invocations",
+          "handled_operations": 1,
+          "uptime_ms": 18
+        }
+      }
+    },
+    {
+      "index": 3,
+      "label": "resources/list",
+      "method": "resources/list",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "resources/list"
+      ],
+      "exitCode": 0,
+      "output": {
+        "resources": [
+          {
+            "name": "Status badge",
+            "title": "Status Badge PNG",
+            "uri": "app://badge.png",
+            "description": "Binary 1x1 PNG status badge",
+            "mimeType": "image/png",
+            "size": 68
+          },
+          {
+            "name": "Application status",
+            "title": "Status Snapshot",
+            "uri": "app://status",
+            "description": "A snapshot of the application state",
+            "mimeType": "application/json"
+          }
+        ]
+      }
+    },
+    {
+      "index": 4,
+      "label": "resources/templates/list",
+      "method": "resources/templates/list",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "resources/templates/list"
+      ],
+      "exitCode": 0,
+      "output": {
+        "resourceTemplates": [
+          {
+            "name": "Application metrics section",
+            "title": "Runtime Metrics Section",
+            "uriTemplate": "app://metrics/{section}",
+            "description": "Read a named metrics section (runtime or counters)",
+            "mimeType": "application/json"
+          }
+        ]
+      }
+    },
+    {
+      "index": 5,
+      "label": "resources/read app://status",
+      "method": "resources/read",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "resources/read",
+        "--uri",
+        "app://status"
+      ],
+      "exitCode": 0,
+      "output": {
+        "contents": [
+          {
+            "uri": "app://status",
+            "mimeType": "application/json",
+            "text": "{\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":0,\"uptime_ms\":15}"
+          }
+        ]
+      }
+    },
+    {
+      "index": 6,
+      "label": "resources/read app://badge.png",
+      "method": "resources/read",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "resources/read",
+        "--uri",
+        "app://badge.png"
+      ],
+      "exitCode": 0,
+      "output": {
+        "contents": [
+          {
+            "uri": "app://badge.png",
+            "mimeType": "image/png",
+            "blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      }
+    },
+    {
+      "index": 7,
+      "label": "resources/read app://metrics/runtime",
+      "method": "resources/read",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "resources/read",
+        "--uri",
+        "app://metrics/runtime"
+      ],
+      "exitCode": 0,
+      "output": {
+        "contents": [
+          {
+            "uri": "app://metrics/runtime",
+            "mimeType": "application/json",
+            "text": "{\"section\":\"runtime\",\"uptime_ms\":13}"
+          }
+        ]
+      }
+    },
+    {
+      "index": 8,
+      "label": "prompts/list",
+      "method": "prompts/list",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "prompts/list"
+      ],
+      "exitCode": 0,
+      "output": {
+        "prompts": [
+          {
+            "name": "explain_status",
+            "title": "Explain Application Status",
+            "description": "Explain the current application status",
+            "arguments": [
+              {
+                "name": "style",
+                "description": "Explanation style (brief or detailed)",
+                "required": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "index": 9,
+      "label": "prompts/get explain_status (default)",
+      "method": "prompts/get",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "prompts/get",
+        "--prompt-name",
+        "explain_status"
+      ],
+      "exitCode": 0,
+      "output": {
+        "messages": [
+          {
+            "role": "user",
+            "content": {
+              "type": "text",
+              "text": "Explain this application status: {\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":0,\"uptime_ms\":12}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "index": 10,
+      "label": "prompts/get explain_status (detailed)",
+      "method": "prompts/get",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "prompts/get",
+        "--prompt-name",
+        "explain_status",
+        "--prompt-args",
+        "style=detailed"
+      ],
+      "exitCode": 0,
+      "output": {
+        "messages": [
+          {
+            "role": "user",
+            "content": {
+              "type": "text",
+              "text": "Explain this application status: {\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":0,\"uptime_ms\":12}"
+            }
+          },
+          {
+            "role": "assistant",
+            "content": {
+              "type": "resource",
+              "resource": {
+                "uri": "app://status",
+                "mimeType": "application/json",
+                "text": "{\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":0,\"uptime_ms\":12}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "index": 11,
+      "label": "logging/setLevel warning",
+      "method": "logging/setLevel",
+      "command": [
+        "mcp-inspector",
+        "--cli",
+        "--config",
+        "<temp-config>",
+        "--server",
+        "native_status",
+        "--protocol-era",
+        "legacy",
+        "--format",
+        "json",
+        "--quiet",
+        "--method",
+        "logging/setLevel",
+        "--log-level",
+        "warning"
+      ],
+      "exitCode": 0,
+      "output": {}
+    }
+  ],
+  "transcript": [
+    {
+      "invocationIndex": 0,
+      "invocationLabel": "initialize",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 0,
+      "invocationLabel": "initialize",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 0,
+      "invocationLabel": "initialize",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 0,
+      "invocationLabel": "initialize",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 0,
+      "invocationLabel": "initialize",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 1,
+      "invocationLabel": "tools/list",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 1,
+      "invocationLabel": "tools/list",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 1,
+      "invocationLabel": "tools/list",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 1,
+      "invocationLabel": "tools/list",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 1,
+      "invocationLabel": "tools/list",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 1,
+      "invocationLabel": "tools/list",
+      "direction": "client",
+      "message": {
+        "method": "tools/list",
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 1,
+      "invocationLabel": "tools/list",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "tools": [
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": false,
+                "title": "Mutate Dynamic Surface"
+              },
+              "description": "Apply deterministic dynamic registry mutations or resource update notifications",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "add_tool",
+                      "remove_tool",
+                      "add_resource",
+                      "remove_resource",
+                      "notify_status"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "type": "object"
+              },
+              "name": "app.mutate_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "applied": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action",
+                  "applied"
+                ],
+                "type": "object"
+              },
+              "title": "Dynamic Capability Mutation Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Emit Progress and Logs"
+              },
+              "description": "Emit deterministic progress notifications and RFC 5424 diagnostic logs",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logger": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "steps": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "name": "app.progress_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logs_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "progress_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "steps",
+                  "progress_emitted",
+                  "logs_emitted"
+                ],
+                "type": "object"
+              },
+              "title": "Progress and Log Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Read Status"
+              },
+              "description": "Read the current application status",
+              "icons": [
+                {
+                  "mimeType": "image/png",
+                  "sizes": [
+                    "1x1"
+                  ],
+                  "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "theme": "light"
+                }
+              ],
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "name": "app.status",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "counter_scope": {
+                    "type": "string"
+                  },
+                  "handled_operations": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "uptime_ms": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "uptime_ms",
+                  "handled_operations",
+                  "counter_scope"
+                ],
+                "type": "object"
+              },
+              "title": "Application Status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 2,
+      "invocationLabel": "tools/call app.status",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 2,
+      "invocationLabel": "tools/call app.status",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 2,
+      "invocationLabel": "tools/call app.status",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 2,
+      "invocationLabel": "tools/call app.status",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 2,
+      "invocationLabel": "tools/call app.status",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 2,
+      "invocationLabel": "tools/call app.status",
+      "direction": "client",
+      "message": {
+        "method": "tools/list",
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 2,
+      "invocationLabel": "tools/call app.status",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "tools": [
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": false,
+                "title": "Mutate Dynamic Surface"
+              },
+              "description": "Apply deterministic dynamic registry mutations or resource update notifications",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "add_tool",
+                      "remove_tool",
+                      "add_resource",
+                      "remove_resource",
+                      "notify_status"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "type": "object"
+              },
+              "name": "app.mutate_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "applied": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "action",
+                  "applied"
+                ],
+                "type": "object"
+              },
+              "title": "Dynamic Capability Mutation Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Emit Progress and Logs"
+              },
+              "description": "Emit deterministic progress notifications and RFC 5424 diagnostic logs",
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logger": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "steps": {
+                    "maximum": 10,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "name": "app.progress_demo",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "logs_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "progress_emitted": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "steps",
+                  "progress_emitted",
+                  "logs_emitted"
+                ],
+                "type": "object"
+              },
+              "title": "Progress and Log Demo"
+            },
+            {
+              "annotations": {
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+                "readOnlyHint": true,
+                "title": "Read Status"
+              },
+              "description": "Read the current application status",
+              "icons": [
+                {
+                  "mimeType": "image/png",
+                  "sizes": [
+                    "1x1"
+                  ],
+                  "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "theme": "light"
+                }
+              ],
+              "inputSchema": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              },
+              "name": "app.status",
+              "outputSchema": {
+                "additionalProperties": false,
+                "properties": {
+                  "counter_scope": {
+                    "type": "string"
+                  },
+                  "handled_operations": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "uptime_ms": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "uptime_ms",
+                  "handled_operations",
+                  "counter_scope"
+                ],
+                "type": "object"
+              },
+              "title": "Application Status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 2,
+      "invocationLabel": "tools/call app.status",
+      "direction": "client",
+      "message": {
+        "method": "tools/call",
+        "params": {
+          "name": "app.status",
+          "arguments": {}
+        },
+        "jsonrpc": "2.0",
+        "id": 3
+      }
+    },
+    {
+      "invocationIndex": 2,
+      "invocationLabel": "tools/call app.status",
+      "direction": "server",
+      "message": {
+        "id": 3,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "{\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":1,\"uptime_ms\":18}",
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "counter_scope": "app.status tool invocations",
+            "handled_operations": 1,
+            "uptime_ms": 18
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 3,
+      "invocationLabel": "resources/list",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 3,
+      "invocationLabel": "resources/list",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 3,
+      "invocationLabel": "resources/list",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 3,
+      "invocationLabel": "resources/list",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 3,
+      "invocationLabel": "resources/list",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 3,
+      "invocationLabel": "resources/list",
+      "direction": "client",
+      "message": {
+        "method": "resources/list",
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 3,
+      "invocationLabel": "resources/list",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "resources": [
+            {
+              "description": "Binary 1x1 PNG status badge",
+              "mimeType": "image/png",
+              "name": "Status badge",
+              "size": 68,
+              "title": "Status Badge PNG",
+              "uri": "app://badge.png"
+            },
+            {
+              "description": "A snapshot of the application state",
+              "mimeType": "application/json",
+              "name": "Application status",
+              "title": "Status Snapshot",
+              "uri": "app://status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 4,
+      "invocationLabel": "resources/templates/list",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 4,
+      "invocationLabel": "resources/templates/list",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 4,
+      "invocationLabel": "resources/templates/list",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 4,
+      "invocationLabel": "resources/templates/list",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 4,
+      "invocationLabel": "resources/templates/list",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 4,
+      "invocationLabel": "resources/templates/list",
+      "direction": "client",
+      "message": {
+        "method": "resources/templates/list",
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 4,
+      "invocationLabel": "resources/templates/list",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "resourceTemplates": [
+            {
+              "description": "Read a named metrics section (runtime or counters)",
+              "mimeType": "application/json",
+              "name": "Application metrics section",
+              "title": "Runtime Metrics Section",
+              "uriTemplate": "app://metrics/{section}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 5,
+      "invocationLabel": "resources/read app://status",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 5,
+      "invocationLabel": "resources/read app://status",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 5,
+      "invocationLabel": "resources/read app://status",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 5,
+      "invocationLabel": "resources/read app://status",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 5,
+      "invocationLabel": "resources/read app://status",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 5,
+      "invocationLabel": "resources/read app://status",
+      "direction": "client",
+      "message": {
+        "method": "resources/read",
+        "params": {
+          "uri": "app://status"
+        },
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 5,
+      "invocationLabel": "resources/read app://status",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "contents": [
+            {
+              "mimeType": "application/json",
+              "text": "{\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":0,\"uptime_ms\":15}",
+              "uri": "app://status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 6,
+      "invocationLabel": "resources/read app://badge.png",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 6,
+      "invocationLabel": "resources/read app://badge.png",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 6,
+      "invocationLabel": "resources/read app://badge.png",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 6,
+      "invocationLabel": "resources/read app://badge.png",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 6,
+      "invocationLabel": "resources/read app://badge.png",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 6,
+      "invocationLabel": "resources/read app://badge.png",
+      "direction": "client",
+      "message": {
+        "method": "resources/read",
+        "params": {
+          "uri": "app://badge.png"
+        },
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 6,
+      "invocationLabel": "resources/read app://badge.png",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "contents": [
+            {
+              "blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "mimeType": "image/png",
+              "uri": "app://badge.png"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 7,
+      "invocationLabel": "resources/read app://metrics/runtime",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 7,
+      "invocationLabel": "resources/read app://metrics/runtime",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 7,
+      "invocationLabel": "resources/read app://metrics/runtime",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 7,
+      "invocationLabel": "resources/read app://metrics/runtime",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 7,
+      "invocationLabel": "resources/read app://metrics/runtime",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 7,
+      "invocationLabel": "resources/read app://metrics/runtime",
+      "direction": "client",
+      "message": {
+        "method": "resources/read",
+        "params": {
+          "uri": "app://metrics/runtime"
+        },
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 7,
+      "invocationLabel": "resources/read app://metrics/runtime",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "contents": [
+            {
+              "mimeType": "application/json",
+              "text": "{\"section\":\"runtime\",\"uptime_ms\":13}",
+              "uri": "app://metrics/runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 8,
+      "invocationLabel": "prompts/list",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 8,
+      "invocationLabel": "prompts/list",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 8,
+      "invocationLabel": "prompts/list",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 8,
+      "invocationLabel": "prompts/list",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 8,
+      "invocationLabel": "prompts/list",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 8,
+      "invocationLabel": "prompts/list",
+      "direction": "client",
+      "message": {
+        "method": "prompts/list",
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 8,
+      "invocationLabel": "prompts/list",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "prompts": [
+            {
+              "arguments": [
+                {
+                  "description": "Explanation style (brief or detailed)",
+                  "name": "style",
+                  "required": false,
+                  "title": "Output Style"
+                }
+              ],
+              "description": "Explain the current application status",
+              "name": "explain_status",
+              "title": "Explain Application Status"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 9,
+      "invocationLabel": "prompts/get explain_status (default)",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 9,
+      "invocationLabel": "prompts/get explain_status (default)",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 9,
+      "invocationLabel": "prompts/get explain_status (default)",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 9,
+      "invocationLabel": "prompts/get explain_status (default)",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 9,
+      "invocationLabel": "prompts/get explain_status (default)",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 9,
+      "invocationLabel": "prompts/get explain_status (default)",
+      "direction": "client",
+      "message": {
+        "method": "prompts/get",
+        "params": {
+          "name": "explain_status",
+          "arguments": {}
+        },
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 9,
+      "invocationLabel": "prompts/get explain_status (default)",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "messages": [
+            {
+              "content": {
+                "text": "Explain this application status: {\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":0,\"uptime_ms\":12}",
+                "type": "text"
+              },
+              "role": "user"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 10,
+      "invocationLabel": "prompts/get explain_status (detailed)",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 10,
+      "invocationLabel": "prompts/get explain_status (detailed)",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 10,
+      "invocationLabel": "prompts/get explain_status (detailed)",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 10,
+      "invocationLabel": "prompts/get explain_status (detailed)",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 10,
+      "invocationLabel": "prompts/get explain_status (detailed)",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 10,
+      "invocationLabel": "prompts/get explain_status (detailed)",
+      "direction": "client",
+      "message": {
+        "method": "prompts/get",
+        "params": {
+          "name": "explain_status",
+          "arguments": {
+            "style": "detailed"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 10,
+      "invocationLabel": "prompts/get explain_status (detailed)",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "messages": [
+            {
+              "content": {
+                "text": "Explain this application status: {\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":0,\"uptime_ms\":12}",
+                "type": "text"
+              },
+              "role": "user"
+            },
+            {
+              "content": {
+                "resource": {
+                  "mimeType": "application/json",
+                  "text": "{\"counter_scope\":\"app.status tool invocations\",\"handled_operations\":0,\"uptime_ms\":12}",
+                  "uri": "app://status"
+                },
+                "type": "resource"
+              },
+              "role": "assistant"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "invocationIndex": 11,
+      "invocationLabel": "logging/setLevel warning",
+      "direction": "client",
+      "message": {
+        "method": "initialize",
+        "params": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "roots": {
+              "listChanged": true
+            },
+            "extensions": {
+              "io.modelcontextprotocol/tasks": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "clientInfo": {
+            "name": "inspector-cli",
+            "version": "2.12.0"
+          }
+        },
+        "jsonrpc": "2.0",
+        "id": 0
+      }
+    },
+    {
+      "invocationIndex": 11,
+      "invocationLabel": "logging/setLevel warning",
+      "direction": "server",
+      "message": {
+        "id": 0,
+        "jsonrpc": "2.0",
+        "result": {
+          "capabilities": {
+            "completions": {},
+            "logging": {},
+            "prompts": {
+              "listChanged": true
+            },
+            "resources": {
+              "listChanged": true,
+              "subscribe": true
+            },
+            "tools": {
+              "listChanged": true
+            }
+          },
+          "instructions": "Use app.status to inspect counters, app://metrics/{section} for runtime slices, completion/complete for valid sections or styles, app.progress_demo for progress/logging, and app.mutate_demo for dynamic capability updates.",
+          "protocolVersion": "2025-11-25",
+          "serverInfo": {
+            "description": "Reference native C++23 MCP server exposing live application status, metrics templates, binary badge, completions, progress, logging, resource subscriptions, and dynamic capability mutations",
+            "icons": [
+              {
+                "mimeType": "image/png",
+                "sizes": [
+                  "1x1"
+                ],
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                "theme": "light"
+              }
+            ],
+            "name": "native-status",
+            "title": "Synapse Native Status Server",
+            "version": "0.6.0",
+            "websiteUrl": "https://github.com/ptai-eng/synapse-mcp"
+          }
+        }
+      }
+    },
+    {
+      "invocationIndex": 11,
+      "invocationLabel": "logging/setLevel warning",
+      "direction": "client",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "invocationIndex": 11,
+      "invocationLabel": "logging/setLevel warning",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "debug"
+        },
+        "jsonrpc": "2.0",
+        "id": 1
+      }
+    },
+    {
+      "invocationIndex": 11,
+      "invocationLabel": "logging/setLevel warning",
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    },
+    {
+      "invocationIndex": 11,
+      "invocationLabel": "logging/setLevel warning",
+      "direction": "client",
+      "message": {
+        "method": "logging/setLevel",
+        "params": {
+          "level": "warning"
+        },
+        "jsonrpc": "2.0",
+        "id": 2
+      }
+    },
+    {
+      "invocationIndex": 11,
+      "invocationLabel": "logging/setLevel warning",
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {}
+      }
+    }
+  ]
+}

@@ -169,31 +169,52 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
     assert.ok(Number.isInteger(state.uptime_ms) && state.uptime_ms >= 0);
     assert.deepEqual(result.structuredContent, state);
     if (!wrong && !failed) {
+      await Promise.resolve();
       assert.equal(resourceUpdates.length, 1);
       assert.equal(resourceUpdates[0]?.uri, 'app://status');
       await client.unsubscribeResource({uri:'app://status'}, opts);
       const notifyAfterUnsub = await client.callTool({name:'app.mutate_demo', arguments:{action:'notify_status'}}, opts);
+      await Promise.resolve();
       assert.equal(notifyAfterUnsub.structuredContent?.applied, false);
       assert.equal(resourceUpdates.length, 1);
 
       await client.setLoggingLevel('warning', opts);
       const progressEvents = [];
+      const progressStartIdx = transcript.length;
       const progressRes = await client.callTool(
         {name:'app.progress_demo', arguments:{steps:3, logger:'ts-interop'}},
         {...opts, onprogress: p => progressEvents.push(p)}
       );
+      await Promise.resolve();
       assert.equal(progressRes.structuredContent?.progress_emitted, 3);
       assert.equal(progressRes.structuredContent?.logs_emitted, 1);
-      assert.equal(progressEvents.length, 3);
-      assert.deepEqual(progressEvents.map(p => p.progress), [1, 2, 3]);
-      assert.deepEqual(progressEvents.map(p => p.total), [3, 3, 3]);
-      assert.equal(progressEvents[2].message, 'step 3/3');
+      // Verify exact 3/3 wire notifications/progress strictly ahead of the response.
+      // (@modelcontextprotocol/client 2.4.0 defers _onnotification via microtask while
+      // _onresponse synchronously deletes _progressHandlers when lines share a read chunk.)
+      const progressSlice = transcript.slice(progressStartIdx);
+      const progressReq = progressSlice.find(e => e.direction === 'client' && e.message.method === 'tools/call' && e.message.params?.name === 'app.progress_demo');
+      assert.ok(progressReq?.message?.params?._meta?.progressToken !== undefined);
+      const progressRespIdx = progressSlice.findIndex(e => e.direction === 'server' && e.message.id === progressReq.message.id);
+      assert.ok(progressRespIdx > 0);
+      const wireProgress = progressSlice
+        .slice(0, progressRespIdx)
+        .filter(e => e.direction === 'server' && e.message.method === 'notifications/progress')
+        .map(e => e.message.params);
+      assert.equal(wireProgress.length, 3);
+      assert.deepEqual(wireProgress.map(p => p.progress), [1, 2, 3]);
+      assert.deepEqual(wireProgress.map(p => p.total), [3, 3, 3]);
+      assert.equal(wireProgress[2].message, 'step 3/3');
+      for (const ev of progressEvents) {
+        assert.equal(ev.total, 3);
+        assert.ok([1, 2, 3].includes(ev.progress));
+      }
       assert.equal(logNotifications.length, 1);
       assert.equal(logNotifications[0].level, 'warning');
       assert.equal(logNotifications[0].logger, 'ts-interop');
       assert.equal(logNotifications[0].data?.event, 'progress_demo_warning');
 
       const addToolRes = await client.callTool({name:'app.mutate_demo', arguments:{action:'add_tool'}}, opts);
+      await Promise.resolve();
       assert.equal(addToolRes.structuredContent?.applied, true);
       assert.equal(toolListChangedCount, 1);
       const toolsAfterAdd = await client.listTools({}, opts);
@@ -201,6 +222,7 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
       const dynPing = await client.callTool({name:'app.dynamic_ping', arguments:{}}, opts);
       assert.deepEqual(dynPing.structuredContent, {dynamic:true, ok:true});
       const removeToolRes = await client.callTool({name:'app.mutate_demo', arguments:{action:'remove_tool'}}, opts);
+      await Promise.resolve();
       assert.equal(removeToolRes.structuredContent?.applied, true);
       assert.equal(toolListChangedCount, 2);
       const toolsAfterRemove = await client.listTools({}, opts);
@@ -305,6 +327,7 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
         const stalePage1 = await pagedClient.request({method:'resources/list', params:{}}, opts);
         assert.equal(typeof stalePage1.nextCursor, 'string');
         const addRes = await pagedClient.callTool({name:'app.mutate_demo', arguments:{action:'add_resource'}}, opts);
+        await Promise.resolve();
         assert.equal(addRes.structuredContent?.applied, true);
         assert.equal(pagedResListChanged, 1);
         await assert.rejects(
@@ -312,6 +335,7 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
           err => err?.code === -32602
         );
         const remRes = await pagedClient.callTool({name:'app.mutate_demo', arguments:{action:'remove_resource'}}, opts);
+        await Promise.resolve();
         assert.equal(remRes.structuredContent?.applied, true);
         assert.equal(pagedResListChanged, 2);
         await assert.rejects(
