@@ -41,6 +41,8 @@ namespace detail {
 
 struct request_sinks {
     virtual ~request_sinks() = default;
+    [[nodiscard]] virtual bool can_emit_progress() const noexcept { return false; }
+    [[nodiscard]] virtual bool can_emit_log() const noexcept { return false; }
     virtual bool emit_progress(const progress_token&, double,
                                std::optional<double>, std::string_view) const noexcept {
         return false;
@@ -77,9 +79,11 @@ struct request_context {
     [[nodiscard]] bool stop_requested() const noexcept { return stop.stop_requested(); }
     [[nodiscard]] bool has_progress_token() const noexcept { return progress.has_value(); }
     [[nodiscard]] bool can_report_progress() const noexcept {
-        return progress.has_value() && sinks.active();
+        return progress.has_value() && sinks.active() && sinks.get()->can_emit_progress();
     }
-    [[nodiscard]] bool can_log() const noexcept { return sinks.active(); }
+    [[nodiscard]] bool can_log() const noexcept {
+        return sinks.active() && sinks.get()->can_emit_log();
+    }
 
     [[nodiscard]] bool report_progress(double value,
                                        std::optional<double> total = std::nullopt,

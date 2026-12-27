@@ -33,6 +33,13 @@ struct server_options {
     std::optional<std::size_t> list_page_size = std::nullopt;
     std::size_t max_binary_content_bytes = 524'288;
     std::size_t max_icon_data_bytes = 65'536;
+    bool enable_tools_list_changed = false;
+    bool enable_resources_list_changed = false;
+    bool enable_prompts_list_changed = false;
+    bool enable_resource_subscriptions = false;
+    bool enable_logging = false;
+    log_level default_log_level = log_level::info;
+    std::size_t max_resource_subscriptions = 256;
 };
 
 } // namespace synapse
