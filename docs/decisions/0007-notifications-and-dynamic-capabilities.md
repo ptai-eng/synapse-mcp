@@ -3,7 +3,7 @@
 - Status: Proposed for v0.6.0 (pending adversarial verification)
 - Date: 2026-12-27
 - Applies to: Synapse MCP v0.6.0 and subsequent `0.x` releases until superseded
-- Supersedes: Frozen-registry-after-`start()` clause of [ADR-002](0002-runtime-ownership.md) (and [ADR-006](0006-rich-static-surface.md) hard invariant #1); all other invariants of `ADR-001` through `ADR-006` remain in force
+- Supersedes: Frozen-registry-after-`start()` clause and strict worker-only `filter_output` thread clause of [ADR-002](0002-runtime-ownership.md) (and [ADR-006](0006-rich-static-surface.md) hard invariant #1); all other invariants of `ADR-001` through `ADR-006` remain in force
 - Related: [ADR-001](0001-product-and-protocol.md), [ADR-002](0002-runtime-ownership.md), [ADR-003](0003-schema-validation.md), [ADR-004](0004-schema-qualification-corrections.md), [ADR-005](0005-packaging-platforms-security-policy.md), [ADR-006](0006-rich-static-surface.md), [constitution](../../.specify/memory/constitution.md), [ROADMAP](../../ROADMAP.md)
 
 ## Context
@@ -14,13 +14,13 @@
 2. Control-plane and resource-plane session methods (`logging/setLevel`, `resources/subscribe`, `resources/unsubscribe`).
 3. Thread-safe, atomic dynamic registry mutation while serving, paired with generation-checked pagination cursors so stale traversals fail deterministically instead of skipping or duplicating items.
 
-Per [Constitution §4](../../.specify/memory/constitution.md) (*"The initial server profile freezes registration before serving. Dynamic registration and concurrent registry mutation require a separate design and tests"*) and Governance (*"Record product-scope or protocol changes in a new ADR that supersedes the old decision; do not silently reinterpret accepted decisions"*), this ADR formally supersedes the frozen-registry clause of `ADR-002` and defines the concurrency, wire-protocol, security, and era-mapping contracts for `v0.6.0`.
+Per [Constitution §4](../../.specify/memory/constitution.md) (*"The initial server profile freezes registration before serving. Dynamic registration and concurrent registry mutation require a separate design and tests"*) and Governance (*"Record product-scope or protocol changes in a new ADR that supersedes the old decision; do not silently reinterpret accepted decisions"*), this ADR formally supersedes two narrow clauses of `ADR-002` — the frozen-registry-after-`start()` rule and the worker-only execution-thread clause for `options_.filter_output` (extended to serialized synchronous execution on out-of-band `server::notify_log` callers inside `callback_scope`) — and defines the concurrency, wire-protocol, security, and era-mapping contracts for `v0.6.0`.
 
 ## Decision
 
 ### Preserved hard invariants
 
-1. **Ownership and single-worker execution (`ADR-002` unchanged):** `synapse::server` continues to borrow its transport, execute application handlers and custom policies on a single owned worker (`detail::owned_executor`), reject self-waiting from SDK callbacks, provide thread-safe nonblocking `stop() noexcept`, and never detach threads, forcibly terminate non-cooperative callbacks, or allow exceptions to escape SDK-owned threads.
+1. **Ownership and single-worker execution (`ADR-002`, with narrow `filter_output` serialization amendment):** `synapse::server` continues to borrow its transport, execute all application handlers and `options_.allow_tool` exclusively on its single owned worker (`detail::owned_executor`), reject self-waiting from SDK callbacks (`callback_scope`), provide thread-safe nonblocking `stop() noexcept`, and never detach threads, forcibly terminate non-cooperative callbacks, or allow exceptions to escape SDK-owned threads. As an explicit narrow amendment to `ADR-002`, `options_.filter_output` remains serialized across threads (never invoked concurrently) via `policy_.filter_mutex_`, executing on the worker for RPCs / `ctx.report_progress` / `ctx.log` and synchronously on the calling thread inside `callback_scope(this)` for out-of-band `server::notify_log(...)` (§2.3).
 2. **Header-only C++23 core and zero new third-party dependencies (`Constitution §2`, `ADR-003`–`ADR-006`):** `synapse::mcp` keeps the exact pinned dependency set (`nlohmann/json` 3.11.3, patched `jsoncons` v1.10.0, `SRELL` 2026.07). Immutable snapshots, batch staging, RFC 5424 log codecs, subscription tracking, and notification encoding live in standard C++23.
 3. **Pure aggregate public structs and `request_context` v2 layout preservation (`ADR-006`):** Every public option, descriptor, and result struct remains a C++23 aggregate (`std::is_aggregate_v<T> == true`) supporting designated initializers. `request_context` keeps its exact five data members and layout locked in `v0.5.0`; handler signatures do not break.
 4. **Truthful capability advertisement (`Constitution §3`):** Capabilities are advertised in `initialize` if and only if their declared behavior is enabled and implemented.
@@ -84,7 +84,11 @@ struct server_options {
 | `"logging"` | `options_.enable_logging` | `{}` |
 | `"completions"` | `snap->has_completions()` | `{}` |
 
-Note on `completions`: MCP `2025-11-25` defines `completions?: {}` with no `listChanged` sub-field. Servers that intend to serve completions dynamically should register an initial or fallback completion handler before `initialize` so `"completions": {}` is truthfully advertised from handshake onward. Runtime mutation of completion handlers remains supported after `start()`.
+**Dynamic `completions` gating:** MCP `2025-11-25` defines `completions?: {}` with no `listChanged` sub-field. `initialize` advertises `"completions": {}` iff `snap->has_completions()` at handshake time, and `handle_completion` always gates dynamically on the current snapshot's `snap->has_completions()` (matching `ADR-006 §6`):
+
+- Initial/fallback completer registered before `initialize` and at least one completer remains active → `"completions": {}` advertised and `completion/complete` dispatches normally (returning `{completion: {values: []}}` for valid prompt/template refs that have no target-specific or fallback handler).
+- All completers dynamically unregistered after `initialize` → `snap->has_completions()` becomes `false` and `completion/complete` returns `-32601 Method not found`.
+- Completer dynamically added after an empty-completions `initialize` → `"completions"` was not advertised at handshake (clients respecting `initialize` will not call it), though a direct `completion/complete` request executes against the current snapshot (`snap->has_completions() == true`). Servers planning dynamic completions should register an initial or fallback completer before `start()`.
 
 ### 1.3 Dynamic mutation methods and atomic batching (`synapse::server`, `synapse::registry_batch`)
 
@@ -201,6 +205,12 @@ struct request_sinks {
 
 `request_context::can_report_progress()` returns `progress.has_value() && sinks.active() && sinks.get()->can_emit_progress()`. `request_context::can_log()` returns `sinks.active() && sinks.get()->can_emit_log()`. An unbound `request_context` (`sinks.active() == false`) continues to return `false` for all sink queries and emitters.
 
+Exact `bound_request_sinks` predicates:
+
+- `can_emit_progress()` returns `true` iff `!policy_.in_filter_scope() && !op->cancelled && serving() && protocol_ == connection::ready` (checking `op->cancelled`, `serving()`, and `protocol_` under `server::mutex_`).
+- `can_emit_log()` returns `true` iff `options_.enable_logging && !policy_.in_filter_scope() && serving() && protocol_ == connection::ready`.
+- **Cancellation distinction:** `ctx.report_progress(...)` is suppressed as soon as `op->cancelled` is set, whereas `ctx.log(...)` remains permitted during graceful cooperative-cancellation cleanup as long as `options_.enable_logging && serving() && protocol_ == connection::ready` (session-level diagnostic logs cease immediately once `stop()` leaves `serving()` / `ready`).
+
 ---
 
 ## 2. Concurrency, Snapshot-Swap Model, and Lock Hierarchy
@@ -214,7 +224,7 @@ struct request_sinks {
 - `resource_templates` retains insertion order in a `std::vector<std::shared_ptr<const registered_resource_template>>` for `resources/read` first-match priority (`ADR-006 §5`), paired with `std::map<std::string, std::size_t, std::less<>> resource_template_index` for $O(\log N)$ lookup and lexicographic `resources/templates/list` ordering. `replace_resource_template` overwrites its existing vector slot in place; `unregister_resource_template` erases the slot and re-indexes remaining entries.
 - **Copy-on-write without recompilation:** Staging a mutation shallow-copies the map/vector of `std::shared_ptr<const ...>` pointers ($O(K)$ pointer refcount copies). Unchanged tools and templates are never recompiled or deep-copied.
 
-### 2.2 Lock-free snapshot reads and atomic publication
+### 2.2 Server-mutex-free atomic snapshot loads and publication
 
 `synapse::server` stores the active snapshot in:
 
@@ -222,24 +232,30 @@ struct request_sinks {
 std::atomic<std::shared_ptr<const detail::registry_snapshot>> snapshot_;
 ```
 
-(Verified under C++23 `g++ -fsanitize=thread`, supported across GCC 14/15, Clang 19 + `libstdc++`, and MSVC 14.44.)
+Per Constitution §5, note that standard-library `std::atomic<std::shared_ptr<T>>` (`libstdc++` and MSVC STL) has `is_always_lock_free == false` (it uses an internal short-lived library micro-spinlock rather than hardware wait-free atomics). It is still **server-mutex-free** — eliminating any acquisition of `server::mutex_` or `mutation_mutex_` on hot read/dispatch paths — and passes ThreadSanitizer cleanly (verified empirically on local `g++ 15.2.0` `-fsanitize=thread`).
 
-- **Worker / reader path (lock-free):** At the entry of `application(req, bound_context)` on the worker thread, the server executes `auto snap = snapshot_.load(std::memory_order_acquire);` with zero mutex acquisition. That single `snap` governs lookup, validation, handler execution, output validation, and pagination for the entire request, keeping every referenced descriptor, handler, compiled schema, and compiled template alive even if concurrent mutations swap in a newer snapshot mid-flight.
-- **Mutator path (`update_registry` / single-item wrappers):**
+- **Worker / reader path (server-mutex-free):** At the entry of `application(req, bound_context)` on the worker thread, the server executes `auto snap = snapshot_.load(std::memory_order_acquire);` without acquiring `server::mutex_` or `mutation_mutex_`. That single `snap` governs lookup, validation, handler execution, output validation, and pagination for the entire request, keeping every referenced descriptor, handler, compiled schema, and compiled template alive even if concurrent mutations swap in a newer snapshot mid-flight.
+- **Mutator path (`update_registry` / single-item wrappers, zero template matching under `server::mutex_`):**
   1. Acquire `mutation_mutex_` (serializes concurrent writers; never acquired by reader/worker during dispatch).
-  2. Check lifecycle state under a brief `mutex_` load (fast-fail `stopping`/`stopped` before compiling schemas).
+  2. Check lifecycle state under a brief `server::mutex_` load (fast-fail `stopping`/`stopped` before compiling schemas).
   3. Clone `*snapshot_.load(std::memory_order_acquire)` into a local mutable staging snapshot and apply all operations (compiling schemas/templates completely outside `server::mutex_`).
   4. On any validation/schema error, discard staging snapshot, release `mutation_mutex_`, and return `sdk_error`.
-  5. Acquire `server::mutex_`:
+  5. **Off-lock subscription pruning preparation (only if resources or resource templates were removed):**
+     - Track a monotonic `std::uint64_t subscriptions_version_` under `server::mutex_` (incremented on every insert into `subscriptions_`).
+     - Acquire `server::mutex_` briefly to snapshot `sub_ver = subscriptions_version_` and copy current `subscriptions_` URIs into a local vector; release `server::mutex_`.
+     - **Outside `server::mutex_`**, evaluate `staged->matches_resource_uri(uri)` for every uncached URI, caching results in a local `evaluated` map and recording unmatched URIs in `dead_uris` (so no URI is matched more than once even on retry).
+  6. **Atomic commit under `server::mutex_`:**
+     - Acquire `server::mutex_`.
      - Re-check `state_ != lifecycle::stopping && state_ != lifecycle::stopped` (closes TOCTOU race with concurrent `stop()`).
+     - If step 5 ran and `subscriptions_version_ != sub_ver` (a concurrent `resources/subscribe` inserted a URI during step 5), copy only the delta URIs not yet in `evaluated`, refresh `sub_ver = subscriptions_version_`, release `server::mutex_`, evaluate the delta against `staged` off-lock, and re-acquire `server::mutex_` (bounded because `subscriptions_.size() <= max_resource_subscriptions` and `evaluated` monotonically covers them).
      - If `state_ == lifecycle::starting || state_ == lifecycle::running`, increment per-list generation counters (§3) for each mutated list category; if `state_ == lifecycle::configuring`, keep all generations at `0`.
      - Atomically publish `auto old_snap = snapshot_.exchange(std::move(staged), std::memory_order_acq_rel);`.
-     - If any resource or resource template was removed, prune `subscriptions_` entries where `!new_snap->matches_resource_uri(uri)`.
+     - Erase each URI in `dead_uris` from `subscriptions_` ($O(|dead| \log S)$, zero RFC 6570 matching under `server::mutex_`).
      - If `protocol_ == connection::ready && serving()`, emit `notifications/<category>/list_changed` for each mutated category whose `enable_<category>_list_changed` flag is `true` (deterministic order: `tools`, `resources`, `prompts`).
-  6. Release `server::mutex_` and `mutation_mutex_`.
-  7. **Deferred destruction outside all locks:** `old_snap` is destroyed *after* releasing both `server::mutex_` and `mutation_mutex_`, so destructors of captured user state inside unregistered/replaced handlers never run while holding any SDK lock (matching `owned_executor.hpp`).
+  7. Release `server::mutex_` and `mutation_mutex_`.
+  8. **Deferred destruction outside all locks:** `old_snap` is destroyed *after* releasing both `server::mutex_` and `mutation_mutex_`, so destructors of captured user state inside unregistered/replaced handlers never run while holding any SDK lock (matching `owned_executor.hpp`).
 
-### 2.3 Strict lock hierarchy and re-entrancy safety
+### 2.3 Strict lock hierarchy, `callback_scope`, and re-entrancy safety
 
 To guarantee deadlock freedom across external threads, reader thread, worker thread, handler callbacks, and `filter_output` callbacks, all mutexes follow a strict total order (a thread holding level $L$ may only acquire levels $> L$):
 
@@ -251,10 +267,11 @@ flowchart LR
 ```
 
 - **Zero locks during handlers and `allow_tool`:** Application handlers and `options_.allow_tool` execute on the worker holding no server mutexes. Calling `register_*`, `replace_*`, `unregister_*`, `update_registry`, `ctx.report_progress`, `ctx.log`, `notify_log`, `notify_resource_updated`, or `stop()` from inside any handler callback cannot deadlock.
-- **`filter_output` serialization and anti-recursion (`filter_scope`):**
-  - `detail::server_policy` serializes all `options_.filter_output` calls (from worker RPCs, `ctx.report_progress`, `ctx.log`, and external `server::notify_log`) under `filter_mutex_` (Level 1) so user `filter_output` hooks never experience unsynchronized concurrent invocations.
-  - Every `request_context` passed into `filter_output` during notification filtering carries `sinks = detail::request_sink_handle::inactive()` (for out-of-band `notify_log`, `id = nullptr`, default `stop_token`, `sinks = inactive`).
-  - A `thread_local` linked-list `filter_scope` (same pattern as `callback_scope`) tracks active `filter_output` execution per `server_policy` instance. If a `filter_output` callback captures `server&` and calls `notify_log` re-entrantly, `policy_.in_filter_scope()` detects re-entrancy before locking `filter_mutex_` and suppresses the nested notification (`returns false`), preventing deadlock and infinite recursion.
+- **`callback_scope` on external `notify_log` (prevents `wait()` deadlock):** `server::notify_log(...)` enters `callback_scope scope(this);` before invoking `policy_.filter(...)`. If a user's `filter_output` hook attempts to call `server.wait()` or `server.wait_for()` from an external `notify_log` thread while holding `filter_mutex_`, `callback_scope::contains(this)` is `true` and `wait()`/`wait_for()` immediately rejects with `sdk_errc::invalid_state` instead of deadlocking permanently against the application worker.
+- **Centralized `filter_output` serialization, RPC+notification `sinks` stripping, and `filter_scope` anti-recursion:**
+  - `detail::server_policy::filter(...)` serializes all `options_.filter_output` calls (from worker RPCs, `ctx.report_progress`, `ctx.log`, and external `server::notify_log`) under `filter_mutex_` (Level 1) so user `filter_output` hooks never experience unsynchronized concurrent invocations.
+  - Inside `detail::server_policy::filter(...)`, **before** invoking `options_.filter_output`, a local copy `request_context filter_ctx = context; filter_ctx.sinks = detail::request_sink_handle::inactive();` is constructed. This centrally strips active `sinks` for **every** path — all RPC paths (`handle_tools_call`, `handle_prompts_get`, `handle_resources_read`, `handle_completion`, `content_codec.hpp`) as well as notifications (`emit_progress`, `emit_log`, `notify_log`; for out-of-band `notify_log`, `id = nullptr`, default `stop_token`, `sinks = inactive`).
+  - A `thread_local` linked-list `filter_scope` (same pattern as `callback_scope`) is entered inside `server_policy::filter(...)` around `options_.filter_output`. Both `can_emit_progress()` / `can_emit_log()` and the **entry** of `emit_progress`, `emit_log`, and `notify_log` check `policy_.in_filter_scope()` immediately — suppressing any re-entrant call (even via a captured `server&`, with empty `message`, or when `filter_output` is bypassed on a branch) before acquiring `filter_mutex_` or emitting wire frames.
   - Because `mutation_mutex_` and `server::mutex_` never call `filter_output`, even a `filter_output` hook calling `update_registry` or `stop()` strictly obeys Level 1 → Level 2 → Level 3.
 - **Executor lock independence (`ADR-002` preserved):** `executor_->enqueue()`, `cancel()`, `stop()`, `wait()`, and `wait_for()` are never called while holding `server::mutex_` or `mutation_mutex_`.
 
@@ -297,9 +314,10 @@ All server-to-client notifications conform to MCP `2025-11-25` wire schemas veri
 - **Sink binding:** For every dispatched worker request, `server` creates a stack-scoped `bound_request_sinks` implementation bound to `(*this, op, context)` for the synchronous duration of `application(req, bound_context, *snap)`. `detail::owned_executor` requires no signature or layout changes.
 - **No capability flag required:** Active whenever the client provides a valid `_meta.progressToken` (`string`, `int64_t`, or `uint64_t`; invalid token types already fail with `-32602` per `ADR-006`).
 - **Validation and filtering:**
-  1. Reject non-finite `progress` or non-finite `total` (`!std::isfinite(...)`) → return `false`.
-  2. If `!message.empty()`, run `policy_.filter("notifications/progress", message, filter_ctx)` (`valid_text` + optional `filter_output`, with `filter_ctx.sinks = inactive`). Rejection or exception drops the notification and returns `false`.
-  3. Wire params: `{"progressToken": token, "progress": value}` plus optional `"total"` (omitted if `!total.has_value()`) and optional `"message"` (omitted if empty after filtering).
+  1. Check `if (policy_.in_filter_scope()) return false;` at entry (blocks re-entrant progress emission even when `message` is empty).
+  2. Reject non-finite `progress` or non-finite `total` (`!std::isfinite(...)`) → return `false`.
+  3. If `!message.empty()`, run `policy_.filter("notifications/progress", message, filter_ctx)` (`valid_text` + optional `filter_output`, with `sinks` centrally stripped inside `server_policy::filter`). Rejection or exception drops the notification and returns `false`.
+  4. Wire params: `{"progressToken": token, "progress": value}` plus optional `"total"` (omitted if `!total.has_value()`) and optional `"message"` (omitted if empty after filtering).
 - **Suppression & ordering:** Under `server::mutex_`, verify `!op->cancelled && serving() && protocol_ == connection::ready` before admission. Because `emit_progress` admits synchronously on the worker before `application()` returns, emitted progress notifications are strictly ordered ahead of the request's final JSON-RPC response, and cease immediately upon cancellation or `stop()`.
 
 ### 4.2 `logging/setLevel` and `notifications/message`
@@ -313,18 +331,19 @@ All server-to-client notifications conform to MCP `2025-11-25` wire schemas veri
 - **`logging/setLevel` dispatch & validation:**
   - Handled on the reader control plane (after `protocol_ == connection::ready` and `_meta.progressToken` validation), executing in $O(1)$ time with zero application callbacks so hosts can adjust log verbosity even while a long-running handler is executing on the worker and without consuming `max_pending_requests` slots.
   - Pre-`ready` calls return `-32600 Server is not initialized`.
-  - Requires `params` to be a JSON object with string `"level"` matching one of the 8 exact lowercase RFC 5424 strings (optional `_meta` permitted); missing, non-string, uppercase, or unknown values return `-32602 Invalid params`.
+  - Requires `params` to be a JSON object with string `"level"` matching one of the 8 exact lowercase RFC 5424 strings; missing, non-string, uppercase, or unknown values return `-32602 Invalid params`. Unknown extra top-level keys in `params` are ignored (consistent with `initialize`, `tools/call`, `resources/read`, and TS/Python SDKs), while an explicit non-object `_meta` or invalid `_meta.progressToken` fails with `-32602` during post-ready validation.
   - On success, updates `active_log_level_` under `server::mutex_` and returns strict `EmptyResult` `{}` (no extra keys, required by `EmptyResultSchema = ResultSchema.strict()`).
 - **`notifications/message` wire format and anti-bypass policy:**
   - Wire params: `{"level": "<rfc5424>", "data": <json>}` with optional `"logger": "<string>"` (omitted when empty after filtering). `"data"` is **always present** on the wire (including JSON `null`, required by both TS Zod and Python Pydantic schemas).
+  - **Cancellation:** Unlike `notifications/progress`, `ctx.log(...)` remains permitted during graceful cooperative-cancellation cleanup as long as `options_.enable_logging && serving() && protocol_ == connection::ready`.
   - **Anti-bypass enforcement:**
-    1. Reject out-of-range `log_level` enum values or active `filter_scope` re-entrancy (`return false`).
+    1. Immediately reject active `policy_.in_filter_scope()` re-entrancy or out-of-range `log_level` enum values (`return false`). For out-of-band `server::notify_log(...)`, enter `callback_scope scope(this);` before calling `policy_.filter(...)`.
     2. Pre-check `options_.enable_logging && serving() && protocol_ == connection::ready && level >= active_log_level_` before allocating/filtering.
     3. If `!logger.empty()`, pass `logger` through `policy_.filter("notifications/message", logger, filter_ctx)`. Rejection drops the notification; empty filtered result omits `"logger"`.
     4. Validate `data` with recursive `detail::valid_structured_json(data)` (max depth `64`, finite floats, no binary/discarded values, every object key and string leaf passes `server_policy::valid_text`).
     5. When `options_.filter_output` is installed:
        - If `data.is_string()`, pass the raw string value through `policy_.filter("notifications/message", str, filter_ctx)` and emit the filtered JSON string.
-       - Otherwise (object, array, number, bool, null), serialize `dumped = data.dump()`, pass `dumped` through `policy_.filter("notifications/message", dumped, filter_ctx)`, and if modified, re-parse with `nlohmann::json::parse(*filtered, nullptr, false)` and re-validate with `valid_structured_json`. Any parse, validation, or policy failure fails closed (drops notification, returns `false`), matching `ADR-006 §2`.
+       - Otherwise (object, array, number, bool, null), serialize `dumped = data.dump()`, pass `dumped` through `policy_.filter("notifications/message", dumped, filter_ctx)`, and if modified, **first check `!detail::exceeds_json_depth(*filtered, max_structured_json_depth)`** (reusing `include/synapse/detail/stdio_framer.hpp` so deeply nested hook output cannot cause unbounded parser recursion), then re-parse with `nlohmann::json::parse(*filtered, nullptr, false)` and re-validate with `valid_structured_json`. Any depth-limit, parse, validation, or policy failure fails closed (drops notification, returns `false`), matching `ADR-006 §2`.
     6. Under `server::mutex_`, re-check `serving() && protocol_ == connection::ready && level >= active_log_level_` (closes race with concurrent `logging/setLevel` or `stop()`) and admit via `emit_notification_locked`.
 
 ### 4.3 `notifications/{tools,resources,prompts}/list_changed`
@@ -343,21 +362,23 @@ All server-to-client notifications conform to MCP `2025-11-25` wire schemas veri
 - **Execution context:** Both `resources/subscribe` and `resources/unsubscribe` run on the single application worker (alongside `resources/list` and `resources/read`), keeping RFC 6570 template matching off the reader thread and preserving FIFO causal order with preceding dynamic tool calls that register/unregister resources.
 - **`resources/subscribe` (`params: { uri: string, _meta?: object }` → `{}`):**
   1. Disabled → `-32601 Method not found`.
-  2. Missing/non-object `params`, missing/non-string `uri`, or `!detail::valid_resource_uri(uri)` → `-32602 Invalid params`.
-  3. Match `uri` against `snap->resources` (exact) or `snap->resource_templates` (RFC 6570 match). Unmatched → `-32002 Resource not found` (matching `ADR-002` and `resources/read`).
-  4. Under `server::mutex_`:
-     - If `snapshot_` swapped since step 3, re-verify `current_snap->matches_resource_uri(uri)` before inserting (eliminates zombie-subscription race with concurrent `unregister_resource` / `unregister_resource_template`; returns `-32002` if removed).
-     - **Idempotent:** If `subscriptions_.contains(uri)`, return `{}` immediately without consuming an extra slot (succeeds even when `subscriptions_.size() == max_resource_subscriptions`).
-     - **Bounded capacity:** If `subscriptions_.size() >= options_.max_resource_subscriptions`, return Synapse admission error **`-32053`** (`"Subscription limit reached"`, `error.data = {"reason": "subscription_limit"}`).
-     - Insert `uri` into `subscriptions_` (`std::set<std::string, std::less<>>`) and return strict `EmptyResult` `{}`.
+  2. Missing/non-object `params`, missing/non-string `uri`, or `!detail::valid_resource_uri(uri)` → `-32602 Invalid params`. Unknown extra top-level keys in `params` are ignored, while an explicit non-object `_meta` or invalid `_meta.progressToken` returns `-32602`.
+  3. **Off-lock matching and node pre-allocation:** Match `uri` against `checked_snap->resources` (exact) or `checked_snap->resource_templates` (RFC 6570 match) completely **outside** `server::mutex_`. If unmatched → emit `-32002 Resource not found` (matching `ADR-002` and `resources/read`). If matched, pre-allocate a `std::set<std::string, std::less<>>::node_type` via a local one-element set `extract()` outside `server::mutex_` so insertion cannot throw `std::bad_alloc` inside the commit critical section.
+  4. **Atomic cancellation-checked commit & response admission under `server::mutex_`:**
+     - Acquire `server::mutex_`.
+     - If `op->cancelled || !serving()`, release `server::mutex_` and return (neither `subscriptions_` mutated nor `{}` emitted — zero zombie subscription on concurrent cancellation).
+     - Compare `auto cur = snapshot_.load(std::memory_order_relaxed);`. If `cur != checked_snap`, **release `server::mutex_`**, re-evaluate `cur->matches_resource_uri(uri)` **outside** `server::mutex_` (zero template matching under lock), return `-32002` if removed, else update `checked_snap = std::move(cur)` and retry step 4.
+     - **Idempotent:** If `subscriptions_.contains(uri)`, admit strict `EmptyResult` `{}` via `emit(...)` in this same critical section without consuming an extra slot (succeeds even when `subscriptions_.size() == max_resource_subscriptions`).
+     - **Bounded capacity:** If `subscriptions_.size() >= options_.max_resource_subscriptions`, admit Synapse admission error **`-32053`** (`"Subscription limit reached"`, `error.data = {"reason": "subscription_limit"}`) via `emit(...)` in this same critical section.
+     - Otherwise, admit strict `EmptyResult` `{}` via `ok = emit(reply, req.method)` AND (if `ok`) commit `subscriptions_.insert(std::move(node))` (allocation-free, `noexcept`) and increment `subscriptions_version_` inside the **exact same `server::mutex_` critical section**. Because response admission and subscription activation share one critical section, no concurrent `notify_resource_updated(uri)` can ever emit `notifications/resources/updated` ahead of the `resources/subscribe` `{}` response on the wire, and a failed `emit` never leaves an orphaned subscription.
 - **`resources/unsubscribe` (`params: { uri: string, _meta?: object }` → `{}`):**
   1. Disabled → `-32601 Method not found`.
-  2. Invalid `params` or `!detail::valid_resource_uri(uri)` → `-32602 Invalid params`.
-  3. Under `server::mutex_`, erase `uri` from `subscriptions_` if present and return strict `EmptyResult` `{}` (idempotent for unsubscribed, unknown, or auto-pruned URIs).
+  2. Invalid `params` or `!detail::valid_resource_uri(uri)` → `-32602 Invalid params` (unknown extra keys ignored; invalid `_meta` fails with `-32602`).
+  3. **Atomic cancellation-checked commit & response admission under `server::mutex_`:** Inside one `server::mutex_` critical section, verify `!op->cancelled && serving()`, admit strict `EmptyResult` `{}` via `ok = emit(reply, req.method)`, and (if `ok`) erase `uri` from `subscriptions_` if present (`noexcept`, idempotent for unsubscribed, unknown, or auto-pruned URIs). A cancelled `resources/unsubscribe` never mutates `subscriptions_`, and no `notifications/resources/updated` can emit after `{}` hits the wire queue.
 - **`notifications/resources/updated` (`server::notify_resource_updated(std::string_view uri) noexcept`):**
   - Requires `options_.enable_resource_subscriptions` and `detail::valid_resource_uri(uri)`.
   - Under `server::mutex_`, checks `serving() && protocol_ == connection::ready && subscriptions_.contains(uri)` (zero allocation on unsubscribed URIs), constructs `{"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri}}`, and admits via `emit_notification_locked`.
-- **Automatic pruning and teardown:** Removing a static resource or template atomically prunes any `subscriptions_` entry no longer matched by any remaining static resource or template in the new snapshot (preventing capacity leaks on dynamic churn while preserving subscriptions still matched by another template/resource). `stop()` clears `subscriptions_`.
+- **Automatic pruning and teardown:** Removing a static resource or template atomically prunes any `subscriptions_` entry no longer matched by any remaining static resource or template in the new snapshot using §2.2's off-lock `subscriptions_version_` evaluation (preventing capacity leaks on dynamic churn while never running RFC 6570 matching under `server::mutex_`, and preserving subscriptions still matched by another template/resource). `stop()` clears `subscriptions_`.
 
 ### 4.5 Frame-size cap, transport backpressure, and error-code contract
 
@@ -391,8 +412,8 @@ To keep [include/synapse/server.hpp](../../include/synapse/server.hpp) strictly 
 | Header | Role & depth | Line budget / boundary |
 |---|---|---|
 | `include/synapse/detail/registry.hpp` *(new)* | `registry_snapshot`, `registered_*` shared entries, descriptor/schema/template validators, `synapse::registry_batch`, copy-on-write staging, per-category generation tracking, completion cascade cleanup, and `matches_resource_uri` | Pure data-plane engine with zero transport/mutex coupling; hoists ~160 lines of registration/validation out of `server.hpp` |
-| `include/synapse/detail/notifications.hpp` *(new)* | RFC 5424 `valid_log_level`, `log_level_name`, `parse_log_level`, `log_level_enabled`, `parse_set_level_params`, `parse_resource_subscription_params`, `encode_progress_notification`, `encode_log_notification`, `encode_list_changed_notification`, `encode_resource_updated_notification` | Pure wire parser/codec seam shared directly with `fuzz_notification_codec` |
-| `include/synapse/detail/server_policy.hpp` *(small edit)* | Adds `filter_mutex_` serialization and `thread_local` `filter_scope` re-entrancy guard inside `server_policy::filter` | Preserves `valid_text`, `frame_fits`, `allow`, `consume` |
+| `include/synapse/detail/notifications.hpp` *(new)* | RFC 5424 `valid_log_level`, `log_level_name`, `parse_log_level`, `log_level_enabled`, `parse_set_level_params`, `parse_resource_subscription_params`, `encode_progress_notification`, `encode_log_notification` (reusing `detail::exceeds_json_depth` from `stdio_framer.hpp`), `encode_list_changed_notification`, `encode_resource_updated_notification` | Pure wire parser/codec seam shared directly with `fuzz_notification_codec` |
+| `include/synapse/detail/server_policy.hpp` *(small edit)* | Adds `filter_mutex_` serialization, centralized `sinks = inactive` stripping before invoking `options_.filter_output`, and `thread_local` `filter_scope` re-entrancy guard inside `server_policy::filter` | Preserves `valid_text`, `frame_fits`, `allow`, `consume` |
 | `include/synapse/handlers.hpp` *(small edit)* | Adds `can_emit_progress()` and `can_emit_log()` virtuals on `detail::request_sinks`; updates `request_context::can_report_progress()` and `can_log()` | Zero change to `request_context` data members or aggregate status |
 | `include/synapse/server_options.hpp` *(small edit)* | Appends the 7 defaulted v0.6.0 options | Preserves `std::is_aggregate_v<server_options>` |
 | `include/synapse/protocol.hpp` *(1-line edit)* | Updates `server_info::version` default to `"0.6.0"` | — |
@@ -453,7 +474,7 @@ Completion of `v0.6.0` requires reproducible verification evidence for all seven
 
 1. **API, structural, and schema invariants:** All public option/descriptor/result structs satisfy `std::is_aggregate_v<T>`; [server.hpp](../../include/synapse/server.hpp) remains strictly `< 800` lines; zero new third-party dependencies in `synapse::mcp`; Draft 2020-12 schema qualification suite passes `1,302/1,302` (`0` skips).
 2. **Unit and adversarial notification/dynamic suites:**
-   - `tests/notifications.cpp`: `notifications/progress` (all 3 token types, NaN/±Inf rejection, `valid_text` + `filter_output` on `message`, cancel/stop/pre-ready suppression, re-entrant `filter_output` guard, frame-size overflow + backpressure `noexcept` drop without session teardown); `logging/setLevel` + `notifications/message` (`-32601` disabled, `-32602` invalid/uppercase/missing level, strict `{}` result, RFC 5424 threshold filtering across all 8 levels, recursive `valid_structured_json` + depth cap + `filter_output` anti-bypass on `logger` and string/structured `data`, `ctx.log` + external `notify_log`, empty `logger` omission, `data: null` acceptance); `resources/subscribe`/`unsubscribe`/`updated` (`-32601` disabled, `-32602` bad URI, `-32002` unknown URI, template-matched URI subscription, `-32053` `subscription_limit`, idempotency, auto-prune on unregister, delivery only for subscribed URIs).
+   - `tests/notifications.cpp`: `notifications/progress` (all 3 token types, NaN/±Inf rejection, `valid_text` + `filter_output` on `message`, cancel/stop/pre-ready suppression, re-entrant `filter_output` guard including empty-message progress and RPC `filter_output` seeing inactive `sinks`, frame-size overflow + backpressure `noexcept` drop without session teardown); `logging/setLevel` + `notifications/message` (`-32601` disabled, `-32602` invalid/uppercase/missing level & invalid `_meta`, ignored unknown `params` keys, strict `{}` result, RFC 5424 threshold filtering across all 8 levels, recursive `valid_structured_json` + depth cap + `exceeds_json_depth` re-parse guard + `filter_output` anti-bypass on `logger` and string/structured `data`, `ctx.log` permitted during cooperative-cancellation cleanup, external `notify_log` entering `callback_scope` so `filter_output` calling `wait()` returns `invalid_state`, empty `logger` omission, `data: null` acceptance); `resources/subscribe`/`unsubscribe`/`updated` (`-32601` disabled, `-32602` bad URI, `-32002` unknown URI, template-matched URI subscription, `-32053` `subscription_limit`, idempotency, atomic cancel-safe commit and `{}`-before-`updated` wire ordering, auto-prune on unregister, delivery only for subscribed URIs).
    - `tests/dynamic_registry.cpp`: `register`/`replace`/`unregister` + `update_registry(registry_batch)` across all 5 categories in `configuring`/`starting`/`running`; `stopping`/`stopped` `invalid_state` rejection; atomic rollback on validation/schema failure; `list_changed` gating (`ready` + opt-in) and batch coalescing; per-category generation (`0` through `configuring`, `+1` post-`start()`, `-32602` stale cursor isolation); completion cascade cleanup; non-deadlocking re-entrant mutation and `notify_*` from handler callbacks and `filter_output`.
 3. **TSan concurrent stress gate (`tests/tsan_stress.cpp`):** Multi-threaded stress suite running under ThreadSanitizer (narrow seccomp in CI; `setarch x86_64 -R` locally) driving concurrent dynamic mutations + `notify_log` + `notify_resource_updated` + client RPCs (`*/list` pagination, `tools/call` progress/log, `resources/read`, `resources/subscribe`/`unsubscribe`, `logging/setLevel`, `notifications/cancelled`) + clean `stop()`/`wait()` — zero data races, zero deadlocks, zero leaks.
 4. **Matrix, packaging, and offline parity:** Passing Debug, Release (`-O2 -Wall -Wextra -Wpedantic`, zero warnings), ASan+UBSan, TSan across the CI matrix; relocatable `find_package(synapse_mcp 0.6.0 CONFIG REQUIRED)` consumer (rejecting `0.7.0`, exercising dynamic mutation, progress, logging, and subscriptions); air-gapped offline build (`--network none` Docker in CI; `unshare -r -m -n` + `:ro` locally) + tamper negative controls; deterministic SPDX 2.3 and CycloneDX 1.5 SBOM validation for `0.6.0`.
