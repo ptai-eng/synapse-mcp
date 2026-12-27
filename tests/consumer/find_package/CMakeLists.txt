@@ -6,15 +6,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Verify 0.x SameMinorVersion policy rejects a different minor version.
-find_package(synapse_mcp 0.5.0 CONFIG QUIET)
+find_package(synapse_mcp 0.6.0 CONFIG QUIET)
 if(synapse_mcp_FOUND)
-    message(FATAL_ERROR "SameMinorVersion compatibility must reject 0.5.0 against installed 0.4.0")
+    message(FATAL_ERROR "SameMinorVersion compatibility must reject 0.6.0 against installed 0.5.0")
 endif()
 
-find_package(synapse_mcp 0.4.0 CONFIG REQUIRED)
+find_package(synapse_mcp 0.5.0 CONFIG REQUIRED)
 
-if(NOT synapse_mcp_VERSION VERSION_EQUAL "0.4.0")
-    message(FATAL_ERROR "Expected synapse_mcp_VERSION 0.4.0, got '${synapse_mcp_VERSION}'")
+if(NOT synapse_mcp_VERSION VERSION_EQUAL "0.5.0")
+    message(FATAL_ERROR "Expected synapse_mcp_VERSION 0.5.0, got '${synapse_mcp_VERSION}'")
 endif()
 if(NOT TARGET synapse::mcp)
     message(FATAL_ERROR "find_package(synapse_mcp) must provide synapse::mcp")

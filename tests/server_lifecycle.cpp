@@ -71,7 +71,7 @@ TEST_CASE("M1.lifecycle.counteroffer_and_order", "[M1][lifecycle]") {
         lifecycle_transport t;
         std::atomic<int> calls{0};
         synapse::server s(t);
-        REQUIRE(s.register_resource(descriptor(), [&](const auto&) -> std::expected<synapse::resource_result, synapse::handler_error> { ++calls; return synapse::resource_result{"ok"}; }));
+        REQUIRE(s.register_resource(descriptor(), [&](const auto&) -> std::expected<synapse::resource_result, synapse::handler_error> { ++calls; return synapse::resource_result::from_text("ok"); }));
         REQUIRE(s.start());
         t.message({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}});
         t.message(call(1, "resources/read", {{"uri", "app://test"}}));
@@ -126,7 +126,7 @@ TEST_CASE("M1.lifecycle.cancellation_and_ping", "[M1][lifecycle]") {
     REQUIRE(s.register_resource(descriptor(), [&](const synapse::request_context& ctx) -> std::expected<synapse::resource_result, synapse::handler_error> {
         ++calls;
         std::stop_callback on_stop(ctx.stop, [&] { cancelled.set_value(); });
-        entered.set_value(); blocked.wait(); return synapse::resource_result{"late"};
+        entered.set_value(); blocked.wait(); return synapse::resource_result::from_text("late");
     }));
     REQUIRE(s.start()); ready(t);
     t.message(call("active", "resources/read", {{"uri", "app://test"}}));
@@ -155,7 +155,7 @@ TEST_CASE("M1.lifecycle.duplicate_inflight_closes", "[M1][lifecycle]") {
         synapse::server s(t);
         release_gate release{blocked};
         REQUIRE(s.register_resource(descriptor(), [&](const auto&) -> std::expected<synapse::resource_result, synapse::handler_error> {
-            ++calls; entered.set_value(); blocked.wait(); return synapse::resource_result{"late"};
+            ++calls; entered.set_value(); blocked.wait(); return synapse::resource_result::from_text("late");
         }));
         REQUIRE(s.start()); ready(t);
         t.message(call(1, "resources/read", {{"uri", "app://test"}}));
@@ -181,7 +181,7 @@ TEST_CASE("M1.lifecycle.typed_ids_and_sanitized_results", "[M1][lifecycle]") {
     REQUIRE(s.register_resource(descriptor(), [&](const synapse::request_context& ctx) -> std::expected<synapse::resource_result, synapse::handler_error> {
         handler_thread = std::this_thread::get_id();
         if (std::holds_alternative<std::string>(ctx.id) && std::get<std::string>(ctx.id) == "throw") throw std::runtime_error("secret");
-        return synapse::resource_result{"ok"};
+        return synapse::resource_result::from_text("ok");
     }));
     REQUIRE(s.start()); ready(t);
     for (const auto& id : {json("1"), json(1), json((std::numeric_limits<std::uint64_t>::max)())}) {
@@ -213,7 +213,7 @@ TEST_CASE("M1.lifecycle.queue_limit_and_typed_cancel", "[M1][lifecycle]") {
     REQUIRE(s.register_resource(descriptor(), [&](const synapse::request_context& context) -> std::expected<synapse::resource_result, synapse::handler_error> {
         ++calls;
         std::stop_callback observe(context.stop, [&] { cancelled = true; });
-        entered.set_value(); blocked.wait(); return synapse::resource_result{"late"};
+        entered.set_value(); blocked.wait(); return synapse::resource_result::from_text("late");
     }));
     REQUIRE(s.start()); ready(t);
     t.message(call(1, "resources/read", {{"uri", "app://test"}}));

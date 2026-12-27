@@ -77,7 +77,7 @@ struct counting_transport {
 };
 using namespace std::chrono_literals;
 synapse::resource descriptor() { return {"app://test", "Test", "", std::nullopt}; }
-auto handler() { return [](const auto&) -> std::expected<synapse::resource_result, synapse::handler_error> { return synapse::resource_result{"ok"}; }; }
+auto handler() { return [](const auto&) -> std::expected<synapse::resource_result, synapse::handler_error> { return synapse::resource_result::from_text("ok"); }; }
 
 struct stdio_pipe {
     using endpoint = synapse::detail::native_stdio_endpoint;
@@ -197,7 +197,7 @@ TEST_CASE("M1.ownership.callback_stop_and_self_wait", "[M1][ownership]") {
         const auto before = std::chrono::steady_clock::now();
         s.stop(); s.stop();
         stop_fast = std::chrono::steady_clock::now() - before < 100ms;
-        finished.set_value(); return synapse::resource_result{"suppressed"};
+        finished.set_value(); return synapse::resource_result::from_text("suppressed");
     }));
     REQUIRE(s.start()); t.ready(); t.read(1);
     REQUIRE(finished.get_future().wait_for(1s) == std::future_status::ready);
@@ -224,7 +224,7 @@ TEST_CASE("M1.ownership.timeout_retains_state_and_exact_cleanup", "[M1][ownershi
         REQUIRE(s.register_resource(descriptor(), [&](const synapse::request_context& ctx) -> std::expected<synapse::resource_result, synapse::handler_error> {
             entered.set_value();
             std::unique_lock lock(mutex); changed.wait(lock, [&] { return released; });
-            saw_cancel = ctx.stop.stop_requested(); return synapse::resource_result{"late"};
+            saw_cancel = ctx.stop.stop_requested(); return synapse::resource_result::from_text("late");
         }));
         REQUIRE(s.start()); t.ready(); t.read(1);
         REQUIRE(entered.get_future().wait_for(1s) == std::future_status::ready);
@@ -267,7 +267,7 @@ TEST_CASE("M1.ownership.real_stdio_eof_cancels_active", "[M1][ownership][stdio-i
         entered.set_value();
         changed.wait(lock, context.stop, [] { return false; });
         cancelled = context.stop.stop_requested();
-        return synapse::resource_result{"suppressed"};
+        return synapse::resource_result::from_text("suppressed");
     }));
     REQUIRE(s.start()); initialize_pipe(input, output);
     input.write_line({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "resources/read"}, {"params", {{"uri", "app://test"}}}});
@@ -290,7 +290,7 @@ TEST_CASE("M1.ownership.destructor_joins_before_state_dies", "[M1][ownership]") 
             entered.set_value();
             changed.wait(lock, context.stop, [] { return false; });
             returned = state_alive.load();
-            return synapse::resource_result{"suppressed"};
+            return synapse::resource_result::from_text("suppressed");
         }));
         REQUIRE(s.start()); t.ready(); t.read(1);
         REQUIRE(entered.get_future().wait_for(1s) == std::future_status::ready);
@@ -373,7 +373,7 @@ TEST_CASE("M1.ownership.callback_wait_is_instance_scoped", "[M1][ownership][revi
         std::condition_variable_any changed;
         std::unique_lock lock(mutex);
         entered.set_value(); changed.wait(lock, context.stop, [] { return false; });
-        return synapse::resource_result{"suppressed"};
+        return synapse::resource_result::from_text("suppressed");
     }));
     REQUIRE(a.start()); ta.ready(); ta.read(1);
     REQUIRE(entered.get_future().wait_for(1s) == std::future_status::ready);
@@ -415,7 +415,7 @@ TEST_CASE("M1.ownership.nested_callback_wait_checks_stack", "[M1][ownership][rev
         std::condition_variable_any changed;
         std::unique_lock lock(mutex);
         entered_b.set_value(); changed.wait(lock, context.stop, [] { return false; });
-        return synapse::resource_result{"suppressed"};
+        return synapse::resource_result::from_text("suppressed");
     }));
     REQUIRE(a.register_resource(descriptor(), [&](const synapse::request_context& context) -> std::expected<synapse::resource_result, synapse::handler_error> {
         std::stop_callback on_stop(context.stop, [&] {
@@ -426,7 +426,7 @@ TEST_CASE("M1.ownership.nested_callback_wait_checks_stack", "[M1][ownership][rev
         std::condition_variable_any changed;
         std::unique_lock lock(mutex);
         entered_a.set_value(); changed.wait(lock, context.stop, [] { return false; });
-        return synapse::resource_result{"suppressed"};
+        return synapse::resource_result::from_text("suppressed");
     }));
     REQUIRE(a.start()); REQUIRE(b.start());
     ta.ready(); tb.ready(); ta.read(1); tb.read(1);

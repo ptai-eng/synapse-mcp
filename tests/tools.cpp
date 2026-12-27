@@ -30,7 +30,7 @@ void ready(transport& t) { t.message(call(0,"initialize",{{"protocolVersion","20
 TEST_CASE("M1.tools.validation_and_results", "[M1][tools]") {
  transport t; std::atomic<int> count=0; std::thread::id worker; synapse::server s(t);
  synapse::tool desc{"echo","Echo",{{"type","object"},{"properties",{{"value",{{"type","string"}}}}},{"additionalProperties",false}}};
- auto handler=[&](const json& args,const synapse::request_context&) -> std::expected<synapse::tool_result,synapse::handler_error> { ++count; worker=std::this_thread::get_id(); if(args.value("value","")=="domain") return std::unexpected(synapse::handler_error{"public error"}); if(args.value("value","")=="throw") throw std::runtime_error("secret exception"); return synapse::tool_result{args.value("value","empty")}; };
+ auto handler=[&](const json& args,const synapse::request_context&) -> std::expected<synapse::tool_result,synapse::handler_error> { ++count; worker=std::this_thread::get_id(); if(args.value("value","")=="domain") return std::unexpected(synapse::handler_error{"public error"}); if(args.value("value","")=="throw") throw std::runtime_error("secret exception"); return synapse::tool_result::from_text(args.value("value","empty")); };
  REQUIRE(s.register_tool(desc,handler)); CHECK_FALSE(s.register_tool(desc,handler));
  auto bad=desc; bad.name="bad"; bad.inputSchema={{"type","array"}}; CHECK_FALSE(s.register_tool(bad,handler));
  bad.inputSchema={{"type","object"},{"required",7}}; CHECK_FALSE(s.register_tool(bad,handler));
@@ -52,7 +52,7 @@ TEST_CASE("M1.tools.schema_error_sanitized_pointers", "[M1][tools]") {
  const std::string key_240(240, 'p');
  const std::string key_256(256, 'q');
  auto handler=[&](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result,synapse::handler_error> {
-  ++count; return synapse::tool_result{"ok"};
+  ++count; return synapse::tool_result::from_text("ok");
  };
  REQUIRE(s.register_tool({"typed","Typed",{{"type","object"},{"properties",{{"count",{{"type","integer"}}}}},{"required",{"count"}},{"additionalProperties",false}}}, handler));
  REQUIRE(s.register_tool({"minprops","MinProps",{{"type","object"},{"minProperties",1}}}, handler));
@@ -134,7 +134,7 @@ TEST_CASE("M1.tools.schema_error_filter_output", "[M1][tools]") {
  synapse::server s(t, {}, options);
  REQUIRE(s.register_tool({"typed","Typed",{{"type","object"},{"properties",{{"count",{{"type","integer"}}}}}}},
   [](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result,synapse::handler_error> {
-   return synapse::tool_result{"ok"};
+   return synapse::tool_result::from_text("ok");
   }));
  REQUIRE(s.start()); ready(t);
 
@@ -166,7 +166,7 @@ TEST_CASE("M1.tools.list_rejects_cursor", "[M1][tools]") {
  transport t; synapse::server s(t);
  REQUIRE(s.register_tool({"echo","Echo",{{"type","object"}}},
   [](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result,synapse::handler_error> {
-   return synapse::tool_result{"ok"};
+   return synapse::tool_result::from_text("ok");
   }));
  REQUIRE(s.start()); ready(t);
 
@@ -252,11 +252,11 @@ TEST_CASE("v040.tools.shared_schema_catalog_and_lifetime", "[v040][tools][schema
 
   REQUIRE(s.register_tool(create_desc, [&](const json& args, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
    ++create_calls;
-   return synapse::tool_result{args.at("id").get<std::string>()};
+   return synapse::tool_result::from_text(args.at("id").get<std::string>());
   }, catalog));
   REQUIRE(s.register_tool(update_desc, [&](const json& args, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
    ++update_calls;
-   return synapse::tool_result{args.at("id").get<std::string>()};
+   return synapse::tool_result::from_text(args.at("id").get<std::string>());
   }, catalog));
 
   // Mutate and clear caller catalog immediately after registration; compiled
@@ -271,7 +271,7 @@ TEST_CASE("v040.tools.shared_schema_catalog_and_lifetime", "[v040][tools][schema
  REQUIRE(s.register_tool({"plain", "No catalog", {{"type", "object"}, {"additionalProperties", false}}},
   [&](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
    ++plain_calls;
-   return synapse::tool_result{"plain_ok"};
+   return synapse::tool_result::from_text("plain_ok");
   }));
 
  REQUIRE(s.start());
@@ -328,14 +328,14 @@ TEST_CASE("v040.tools.schema_catalog_error_cases", "[v040][tools][schema_catalog
  std::atomic<int> healthy_calls{0};
  synapse::server s(t);
  auto noop = [&](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
-  return synapse::tool_result{"ok"};
+  return synapse::tool_result::from_text("ok");
  };
 
  // Register one valid baseline tool; failed registrations must leave it intact.
  REQUIRE(s.register_tool({"healthy", "Healthy", {{"type", "object"}, {"additionalProperties", false}}},
   [&](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
    ++healthy_calls;
-   return synapse::tool_result{"healthy_ok"};
+   return synapse::tool_result::from_text("healthy_ok");
   }));
 
  // 1. Unresolved $ref.

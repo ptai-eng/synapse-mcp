@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const REVISION = '2025-11-25';
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server') {
   if (process.env.SYNAPSE_INTEROP_TEST_STUBBORN === '1') setInterval(() => {}, 1000);
   createInterface({ input: process.stdin }).on('line', line => {
@@ -31,6 +32,8 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
   let childPid;
   let resolveChildClosed;
   const childClosed = new Promise(resolve => { resolveChildClosed = resolve; });
+  let pagedChildPid;
+  let pagedChildClosed;
   let deadlinePromise;
   const metadataChildren = new Set();
   function executeMetadata(file, parameters) {
@@ -58,6 +61,10 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
     // Keep this parent alive until the killed child is reaped. Reserve one
     // second inside the 15-second overall budget for this bounded drain.
     const drains = evidence.deadlineCleanup.trackedPid ? [childClosed] : [];
+    if (pagedChildPid) {
+      try { process.kill(pagedChildPid, 'SIGKILL'); } catch {}
+      if (pagedChildClosed) drains.push(pagedChildClosed);
+    }
     for (const entry of metadataChildren) {
       try { entry.subprocess.kill('SIGKILL'); } catch {}
       drains.push(entry.closed);
@@ -114,23 +121,67 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
     const reply = transcript.find(e => e.direction === 'server' && e.message.id === init.message.id);
     assert.equal(reply?.message.result?.protocolVersion, REVISION);
     assert.ok(transcript.some(e => e.direction === 'client' && e.message.method === 'notifications/initialized'));
+    if (!wrong && !failed) {
+      const initResult = reply.message.result;
+      assert.equal(initResult.serverInfo?.name, 'native-status');
+      assert.equal(initResult.serverInfo?.version, '0.5.0');
+      assert.equal(typeof initResult.serverInfo?.title, 'string');
+      assert.ok(initResult.serverInfo.title.length > 0);
+      assert.ok(Array.isArray(initResult.serverInfo?.icons) && initResult.serverInfo.icons.length >= 1);
+      assert.equal(typeof initResult.instructions, 'string');
+      assert.ok(initResult.instructions.length > 0);
+      for (const cap of ['tools', 'resources', 'prompts', 'completions']) {
+        assert.ok(
+          initResult.capabilities?.[cap] &&
+          typeof initResult.capabilities[cap] === 'object' &&
+          !Array.isArray(initResult.capabilities[cap]),
+          `missing capability ${cap}`
+        );
+      }
+    }
     const tools = await client.listTools({}, opts);
-    assert.ok(tools.tools.some(t => t.name === 'app.status'));
+    const statusTool = tools.tools.find(t => t.name === 'app.status');
+    assert.ok(statusTool);
+    assert.ok(statusTool.outputSchema && typeof statusTool.outputSchema === 'object');
+    assert.equal(statusTool.annotations?.readOnlyHint, true);
+    assert.ok(Array.isArray(statusTool.icons) && statusTool.icons.length >= 1);
     const result = await client.callTool({name:'app.status',arguments:{}}, opts);
     assert.notEqual(result.isError, true);
+    assert.ok(result.structuredContent && typeof result.structuredContent === 'object');
     const state = JSON.parse(result.content.find(c => c.type === 'text').text);
     assert.equal(state.handled_operations, 1);
     assert.equal(state.counter_scope, 'app.status tool invocations');
     assert.ok(Number.isInteger(state.uptime_ms) && state.uptime_ms >= 0);
+    assert.deepEqual(result.structuredContent, state);
     const resources = await client.listResources({}, opts);
     assert.ok(resources.resources.some(r => r.uri === 'app://status'));
+    const badgeMeta = resources.resources.find(r => r.uri === 'app://badge.png');
+    assert.ok(badgeMeta);
+    assert.equal(badgeMeta.mimeType, 'image/png');
+    assert.equal(badgeMeta.size, 68);
+    const templates = await client.listResourceTemplates({}, opts);
+    assert.ok(templates.resourceTemplates.some(t => t.uriTemplate === 'app://metrics/{section}'));
     const resource = await client.readResource({uri:'app://status'}, opts);
     const snapshot = JSON.parse(resource.contents[0].text);
     assert.equal(snapshot.handled_operations, state.handled_operations);
     assert.equal(snapshot.counter_scope, state.counter_scope);
     assert.ok(snapshot.uptime_ms >= state.uptime_ms);
+    const badgeRead = await client.readResource({uri:'app://badge.png'}, opts);
+    assert.equal(badgeRead.contents[0].mimeType, 'image/png');
+    assert.equal(typeof badgeRead.contents[0].blob, 'string');
+    const badgeBytes = Buffer.from(badgeRead.contents[0].blob, 'base64');
+    assert.equal(badgeBytes.length, 68);
+    assert.ok(badgeBytes.subarray(0, 8).equals(PNG_MAGIC));
+    const runtimeRead = await client.readResource({uri:'app://metrics/runtime'}, opts);
+    const runtimeMetrics = JSON.parse(runtimeRead.contents[0].text);
+    assert.equal(runtimeMetrics.section, 'runtime');
+    assert.ok(Number.isInteger(runtimeMetrics.uptime_ms) && runtimeMetrics.uptime_ms >= state.uptime_ms);
     const prompts = await client.listPrompts({}, opts);
-    assert.ok(prompts.prompts.some(p => p.name === 'explain_status'));
+    const explainPrompt = prompts.prompts.find(p => p.name === 'explain_status');
+    assert.ok(explainPrompt);
+    assert.equal(typeof explainPrompt.title, 'string');
+    assert.ok(explainPrompt.title.length > 0);
+    assert.ok(explainPrompt.arguments?.some(a => a.name === 'style'));
     const prompt = await client.getPrompt({name:'explain_status',arguments:{}}, opts);
     assert.equal(prompt.messages[0].role, 'user');
     assert.match(prompt.messages[0].content.text, /^Explain this application status: /);
@@ -138,6 +189,74 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
     assert.equal(promptState.handled_operations, state.handled_operations);
     assert.equal(promptState.counter_scope, state.counter_scope);
     assert.ok(promptState.uptime_ms >= snapshot.uptime_ms);
+    const detailedPrompt = await client.getPrompt({name:'explain_status',arguments:{style:'detailed'}}, opts);
+    assert.equal(detailedPrompt.messages.length, 2);
+    assert.equal(detailedPrompt.messages[0].role, 'user');
+    assert.match(detailedPrompt.messages[0].content.text, /^Explain this application status: /);
+    assert.equal(detailedPrompt.messages[1].role, 'assistant');
+    assert.equal(detailedPrompt.messages[1].content.type, 'resource');
+    assert.equal(detailedPrompt.messages[1].content.resource.uri, 'app://status');
+    assert.equal(detailedPrompt.messages[1].content.resource.mimeType, 'application/json');
+    const embeddedState = JSON.parse(detailedPrompt.messages[1].content.resource.text);
+    assert.equal(embeddedState.handled_operations, state.handled_operations);
+    const resComp = await client.complete({
+      ref: {type:'ref/resource', uri:'app://metrics/{section}'},
+      argument: {name:'section', value:'r'}
+    }, opts);
+    assert.deepEqual(resComp.completion.values, ['runtime']);
+    assert.equal(resComp.completion.total, 1);
+    assert.equal(resComp.completion.hasMore, false);
+    const promptComp = await client.complete({
+      ref: {type:'ref/prompt', name:'explain_status'},
+      argument: {name:'style', value:''},
+      context: {arguments:{section:'runtime'}}
+    }, opts);
+    assert.deepEqual(promptComp.completion.values, ['brief', 'detailed']);
+    assert.equal(promptComp.completion.total, 2);
+    assert.equal(promptComp.completion.hasMore, false);
+    if (!wrong && !failed) {
+      const paginatedTranscript = [];
+      let resolvePagedClosed;
+      pagedChildClosed = new Promise(resolve => { resolvePagedClosed = resolve; });
+      const pagedInner = new StdioClientTransport({ command, args:['--page-size=1'], stderr:'inherit' });
+      let pagedClosePromise;
+      const pagedTransport = {
+        onmessage: undefined, onerror: undefined, onclose: undefined,
+        start() {
+          pagedInner.onmessage = (message, extra) => { paginatedTranscript.push({ direction:'server', message }); this.onmessage?.(message, extra); };
+          pagedInner.onerror = error => this.onerror?.(error);
+          pagedInner.onclose = () => { pagedChildPid = undefined; resolvePagedClosed(); this.onclose?.(); };
+          return pagedInner.start().then(() => { pagedChildPid = pagedInner.pid; });
+        },
+        send(message, options) { paginatedTranscript.push({ direction:'client', message }); return pagedInner.send(message, options); },
+        close() {
+          if (!pagedClosePromise) pagedClosePromise = pagedInner.close();
+          return pagedClosePromise;
+        },
+        setProtocolVersion(version) { return pagedInner.setProtocolVersion?.(version); }
+      };
+      const pagedClient = new Client({name:'synapse-interop-paged',version:'1.0.0'}, {versionNegotiation:{mode:'legacy'}, supportedProtocolVersions:[REVISION]});
+      try {
+        await pagedClient.connect(pagedTransport, opts);
+        const page1 = await pagedClient.request({method:'resources/list', params:{}}, opts);
+        assert.equal(page1.resources.length, 1);
+        assert.equal(typeof page1.nextCursor, 'string');
+        assert.ok(page1.nextCursor.length > 0);
+        const page2 = await pagedClient.listResources({cursor:page1.nextCursor}, opts);
+        assert.equal(page2.resources.length, 1);
+        assert.equal(page2.nextCursor, undefined);
+        assert.deepEqual([page1.resources[0].uri, page2.resources[0].uri], ['app://badge.png', 'app://status']);
+        await assert.rejects(
+          () => pagedClient.listResources({cursor:'invalid-cursor-not-32-chars'}, opts),
+          err => err?.code === -32602
+        );
+      } finally {
+        await pagedTransport.close();
+        pagedChildPid = undefined;
+        pagedChildClosed = undefined;
+      }
+      evidence.paginatedTranscript = paginatedTranscript;
+    }
     assert.ok(args[1] && args[2] && args[3] && args[5], 'compiler, standard library, source directory and Git executable required');
     const git = async (...gitArgs) => {
       const prefix = process.env.SYNAPSE_INTEROP_TEST_GIT_SCRIPT ? [process.env.SYNAPSE_INTEROP_TEST_GIT_SCRIPT] : [];

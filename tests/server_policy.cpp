@@ -70,7 +70,7 @@ TEST_CASE("M1.policy.access_rate_output", "[M1][policy]") {
     REQUIRE(server.register_tool({"echo", "", {{"type", "object"}}},
         [&](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
             ++calls; if (std::this_thread::get_id() == owner) wrong_thread = true;
-            return synapse::tool_result{"fixture-secret"};
+            return synapse::tool_result::from_text("fixture-secret");
         }));
     REQUIRE(server.start()); transport.ready();
     const json params = {{"name", "echo"}, {"arguments", json::object()}};
@@ -109,10 +109,10 @@ TEST_CASE("M1.policy.schema_quota_and_unsafe_output", "[M1][policy]") {
         [&](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
             ++calls;
             switch (mode.load()) {
-                case 1: return synapse::tool_result{std::string("private\x1b[0m")};
-                case 2: return synapse::tool_result{std::string("private\xff", 8)};
-                case 3: return synapse::tool_result{std::string(600'000, '\t')};
-                default: return synapse::tool_result{"ok"};
+                case 1: return synapse::tool_result::from_text(std::string("private\x1b[0m"));
+                case 2: return synapse::tool_result::from_text(std::string("private\xff", 8));
+                case 3: return synapse::tool_result::from_text(std::string(600'000, '\t'));
+                default: return synapse::tool_result::from_text("ok");
             }
         }));
     REQUIRE(server.start()); transport.ready();
@@ -161,7 +161,7 @@ TEST_CASE("M1.policy.control_while_policy_blocked", "[M1][policy]") {
     } cleanup{mutex, changed, released};
     REQUIRE(server.register_tool({"echo", "", {{"type", "object"}}},
         [](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
-            return synapse::tool_result{"ok"};
+            return synapse::tool_result::from_text("ok");
         }));
     REQUIRE(server.start()); transport.ready();
     transport.message({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"},
@@ -181,7 +181,7 @@ TEST_CASE("M1.policy.respects_transport_frame_capacity", "[M1][policy]") {
     synapse::server server(transport);
     REQUIRE(server.register_tool({"echo", "", {{"type", "object"}}},
         [](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
-            return synapse::tool_result{std::string(160, '\t')};
+            return synapse::tool_result::from_text(std::string(160, '\t'));
         }));
     REQUIRE(server.start()); transport.ready();
     const auto rejected = transport.request(1, "tools/call", {{"name", "echo"}});
@@ -197,7 +197,7 @@ TEST_CASE("M1.policy.oversized_fallback_closes", "[M1][policy]") {
     synapse::server server(transport);
     REQUIRE(server.register_tool({"echo", "", {{"type", "object"}}},
         [](const json&, const synapse::request_context&) -> std::expected<synapse::tool_result, synapse::handler_error> {
-            return synapse::tool_result{std::string(600, 'x')};
+            return synapse::tool_result::from_text(std::string(600, 'x'));
         }));
     REQUIRE(server.start()); transport.ready();
     const json request = {{"jsonrpc", "2.0"}, {"id", std::string(180, 'i')},
@@ -233,7 +233,7 @@ TEST_CASE("M1.policy.all_response_paths_obey_frame_capacity", "[M1][policy]") {
             entered.set_value();
             std::unique_lock lock(gate_mutex);
             gate_changed.wait(lock, [&] { return released; });
-            return synapse::tool_result{"ok"};
+            return synapse::tool_result::from_text("ok");
         }));
     REQUIRE(server.start());
     const json long_call = {{"jsonrpc", "2.0"}, {"id", std::string(180, 'i')},
@@ -306,7 +306,7 @@ TEST_CASE("M1.policy.cancelled_oversized_result_keeps_session", "[M1][policy]") 
             entered.set_value();
             std::unique_lock lock(gate_mutex);
             gate_changed.wait(lock, [&] { return released; });
-            return synapse::tool_result{std::string(600, 'x')};
+            return synapse::tool_result::from_text(std::string(600, 'x'));
         }));
     REQUIRE(server.start()); transport.ready();
     const std::string id(180, 'i');

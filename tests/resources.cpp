@@ -37,8 +37,8 @@ TEST_CASE("M1.resources.text_snapshot", "[M1][resources]") {
  auto handler=[&](const synapse::request_context&) -> std::expected<synapse::resource_result,synapse::handler_error> {
   ++calls; if(mode==1) return std::unexpected(synapse::handler_error{"private handler"});
   if(mode==2) throw std::runtime_error("private exception");
-  if(mode==4) return synapse::resource_result{std::string("bad\x1b")};
-  return synapse::resource_result{"secret"};
+  if(mode==4) return synapse::resource_result::from_text(std::string("bad\x1b"));
+  return synapse::resource_result::from_text("secret");
  };
  REQUIRE(s.register_resource({"app://status","Status","A snapshot","text/plain"},handler));
  REQUIRE(s.register_resource({"app://plain","Plain","",std::nullopt},handler));
@@ -64,7 +64,7 @@ TEST_CASE("M1.resources.text_snapshot", "[M1][resources]") {
 TEST_CASE("M1.resources.list_rejects_cursor", "[M1][resources]") {
  transport t; synapse::server s(t);
  auto handler=[&](const synapse::request_context&) -> std::expected<synapse::resource_result,synapse::handler_error> {
-  return synapse::resource_result{"ok"};
+  return synapse::resource_result::from_text("ok");
  };
  REQUIRE(s.register_resource({"app://status","Status","",std::nullopt},handler));
  REQUIRE(s.start()); t.ready();
@@ -97,7 +97,7 @@ TEST_CASE("M1.resources.list_rejects_cursor", "[M1][resources]") {
 TEST_CASE("M1.resources.uri_syntax", "[M1][resources]") {
  transport t; std::atomic<int> calls{0}; synapse::server s(t);
  auto handler=[&](const synapse::request_context&) -> std::expected<synapse::resource_result,synapse::handler_error> {
-  ++calls; return synapse::resource_result{"ok"};
+  ++calls; return synapse::resource_result::from_text("ok");
  };
  const std::vector<std::string> invalid={"relative/path",":missing-scheme","1app://status","app://bad path",
   "app://bad\npath","app://bad%ZZ","app://bad%2","app://bad\\path","app://[bad]","app://host:abc/path",

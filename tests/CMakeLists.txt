@@ -167,6 +167,18 @@ add_executable(synapse_uri_template_tests uri_template.cpp)
 target_link_libraries(synapse_uri_template_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
 catch_discover_tests(synapse_uri_template_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
 
+add_executable(synapse_rich_surface_tests rich_surface.cpp)
+target_link_libraries(synapse_rich_surface_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_rich_surface_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
+
+add_executable(synapse_completion_tests completion.cpp)
+target_link_libraries(synapse_completion_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_completion_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
+
+add_executable(synapse_pagination_tests pagination.cpp)
+target_link_libraries(synapse_pagination_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_pagination_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)
+
 add_executable(synapse_native_status_tests native_status.cpp)
 target_link_libraries(synapse_native_status_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
 catch_discover_tests(synapse_native_status_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 10)

@@ -77,7 +77,7 @@ int main(int argc, char** argv) try {
                 await_file(gate / "stop", &unwind_release);
                 server.stop();
             }
-            return synapse::tool_result{"completed"};
+            return synapse::tool_result::from_text("completed");
         })) return 3;
     if (!server.start()) return 4;
     std::cerr << "READY\n";

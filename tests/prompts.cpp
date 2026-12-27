@@ -61,11 +61,11 @@ TEST_CASE("M1.prompts.text_messages", "[M1][prompts]") {
         ++called; if (std::this_thread::get_id() == owner) wrong_thread = true;
         if (arguments.at("code") == "throw") throw std::runtime_error("private exception");
         if (arguments.at("code") == "bad") return std::unexpected(synapse::handler_error{"private failure"});
-        if (arguments.at("code") == "role") return synapse::prompt_result{{{static_cast<synapse::prompt_role>(42), "x"}}, {}};
-        if (arguments.at("code") == "unsafe") return synapse::prompt_result{{{synapse::prompt_role::user, "\x1b"}}, {}};
+        if (arguments.at("code") == "role") return synapse::prompt_result{{{static_cast<synapse::prompt_role>(42), synapse::text_content{"x"}}}, {}};
+        if (arguments.at("code") == "unsafe") return synapse::prompt_result{{synapse::prompt_message::user_text("\x1b")}, {}};
         if (arguments.at("code") == "unsafe-description") return synapse::prompt_result{{}, "\x1b"};
-        return synapse::prompt_result{{{synapse::prompt_role::user, arguments.at("code")},
-            {synapse::prompt_role::assistant, "fixture-secret"}}, "fixture-secret"};
+        return synapse::prompt_result{{synapse::prompt_message::user_text(arguments.at("code")),
+            synapse::prompt_message::assistant_text("fixture-secret")}, "fixture-secret"};
     };
     CHECK_FALSE(server.register_prompt({"", "", {}}, handler));
     CHECK_FALSE(server.register_prompt({"invalid", "", {{"", "", false}}}, handler));
@@ -113,7 +113,7 @@ TEST_CASE("M1.prompts.list_rejects_cursor", "[M1][prompts]") {
     REQUIRE(server.register_prompt({"review", "Review code", {}},
         [](const std::map<std::string, std::string>&, const synapse::request_context&)
             -> std::expected<synapse::prompt_result, synapse::handler_error> {
-            return synapse::prompt_result{{{synapse::prompt_role::user, "ok"}}, std::nullopt};
+            return synapse::prompt_result{{synapse::prompt_message::user_text("ok")}, std::nullopt};
         }));
     REQUIRE(server.start());
     transport.ready();
