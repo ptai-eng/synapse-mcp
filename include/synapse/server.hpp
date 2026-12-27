@@ -2,25 +2,27 @@
 
 #include <synapse/detail/content_codec.hpp>
 #include <synapse/detail/message_decoder.hpp>
+#include <synapse/detail/notifications.hpp>
 #include <synapse/detail/owned_executor.hpp>
-#include <synapse/detail/pagination.hpp>
-#include <synapse/detail/schema_validator.hpp>
+#include <synapse/detail/registry.hpp>
 #include <synapse/detail/server_policy.hpp>
 #include <synapse/detail/uri.hpp>
-#include <synapse/detail/uri_template.hpp>
 #include <synapse/server_options.hpp>
 #include <synapse/transport.hpp>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <functional>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -50,7 +52,9 @@ public:
               if constexpr (requires { transport.max_encoded_frame_bytes(); })
                   return static_cast<std::size_t>(transport.max_encoded_frame_bytes());
               else return stdio_options{}.max_frame_bytes;
-          }) {}
+          }),
+          snapshot_(std::make_shared<const detail::registry_snapshot>()),
+          active_log_level_(options_.default_log_level) {}
     server(const server&) = delete;
     server& operator=(const server&) = delete;
     server(server&&) = delete;
@@ -62,123 +66,166 @@ public:
     }
     std::expected<void, sdk_error> register_tool(tool descriptor, tool_handler handler,
                                                  const schema_catalog& catalog) {
-        std::lock_guard lock(mutex_);
-        if (state_ != lifecycle::configuring) return local_error("Registration is frozen");
-        if (!handler || descriptor.name.empty() || !detail::server_policy::valid_text(descriptor.name) ||
-            !detail::server_policy::valid_text(descriptor.description) ||
-            !detail::valid_optional_text(descriptor.title) ||
-            !detail::valid_tool_annotations(descriptor.annotations) ||
-            !detail::valid_icons(descriptor.icons, options_.max_icon_data_bytes) ||
-            tools_.contains(descriptor.name) ||
-            !detail::valid_schema_object_root(descriptor.inputSchema))
-            return schema_error("Invalid tool descriptor");
-        auto validator = detail::compile_schema(descriptor.inputSchema, catalog);
-        if (!validator) return std::unexpected(validator.error());
-        std::optional<detail::compiled_schema> output_validator;
-        if (descriptor.outputSchema.has_value()) {
-            if (!detail::valid_schema_object_root(*descriptor.outputSchema))
-                return schema_error("Invalid tool output schema");
-            auto compiled_output = detail::compile_schema(*descriptor.outputSchema, catalog);
-            if (!compiled_output) return std::unexpected(compiled_output.error());
-            output_validator.emplace(std::move(*compiled_output));
-        }
-        auto key = descriptor.name;
-        tools_.emplace(std::move(key), registered_tool{
-            std::move(descriptor), std::move(handler),
-            std::move(*validator), std::move(output_validator)});
-        return {};
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_tool_upsert(staged, delta, std::move(descriptor),
+                std::move(handler), catalog, false, options_.max_icon_data_bytes);
+        });
+    }
+    std::expected<void, sdk_error> replace_tool(tool descriptor, tool_handler handler) {
+        return replace_tool(std::move(descriptor), std::move(handler), schema_catalog{});
+    }
+    std::expected<void, sdk_error> replace_tool(tool descriptor, tool_handler handler,
+                                                const schema_catalog& catalog) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_tool_upsert(staged, delta, std::move(descriptor),
+                std::move(handler), catalog, true, options_.max_icon_data_bytes);
+        });
+    }
+    std::expected<void, sdk_error> unregister_tool(std::string_view name) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_tool_unregister(staged, delta, name);
+        });
     }
     std::expected<void, sdk_error> register_resource(resource descriptor, resource_handler handler) {
-        std::lock_guard lock(mutex_);
-        if (state_ != lifecycle::configuring) return local_error("Registration is frozen");
-        if (!handler || !detail::valid_resource_uri(descriptor.uri) || descriptor.name.empty() ||
-            !detail::server_policy::valid_text(descriptor.name) ||
-            !detail::server_policy::valid_text(descriptor.description) ||
-            (descriptor.mimeType && !detail::valid_mime_type(*descriptor.mimeType)) ||
-            !detail::valid_optional_text(descriptor.title) ||
-            !detail::valid_optional_content_annotations(descriptor.annotations) ||
-            !detail::valid_icons(descriptor.icons, options_.max_icon_data_bytes) ||
-            resources_.contains(descriptor.uri))
-            return local_error("Invalid resource descriptor");
-        auto key = descriptor.uri;
-        resources_.emplace(std::move(key), registered_resource{std::move(descriptor), std::move(handler)});
-        return {};
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_resource_upsert(staged, delta, std::move(descriptor),
+                std::move(handler), false, options_.max_icon_data_bytes);
+        });
+    }
+    std::expected<void, sdk_error> replace_resource(resource descriptor, resource_handler handler) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_resource_upsert(staged, delta, std::move(descriptor),
+                std::move(handler), true, options_.max_icon_data_bytes);
+        });
+    }
+    std::expected<void, sdk_error> unregister_resource(std::string_view uri) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_resource_unregister(staged, delta, uri);
+        });
     }
     std::expected<void, sdk_error> register_resource_template(resource_template descriptor,
                                                               resource_template_handler handler) {
-        std::lock_guard lock(mutex_);
-        if (state_ != lifecycle::configuring) return local_error("Registration is frozen");
-        if (!handler || descriptor.name.empty() ||
-            !detail::server_policy::valid_text(descriptor.name) ||
-            !detail::server_policy::valid_text(descriptor.description) ||
-            (descriptor.mimeType && !detail::valid_mime_type(*descriptor.mimeType)) ||
-            !detail::valid_optional_text(descriptor.title) ||
-            !detail::valid_optional_content_annotations(descriptor.annotations) ||
-            !detail::valid_icons(descriptor.icons, options_.max_icon_data_bytes) ||
-            resource_template_index_.contains(descriptor.uriTemplate))
-            return schema_error("Invalid resource template descriptor");
-        auto compiled = detail::compile_uri_template(descriptor.uriTemplate);
-        if (!compiled) return std::unexpected(compiled.error());
-        const std::size_t index = resource_templates_.size();
-        auto key = descriptor.uriTemplate;
-        resource_templates_.reserve(index + 1);
-        resource_template_index_.emplace(std::move(key), index);
-        resource_templates_.push_back(registered_resource_template{
-            std::move(descriptor), std::move(handler), std::move(*compiled)});
-        return {};
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_resource_template_upsert(staged, delta, std::move(descriptor),
+                std::move(handler), false, options_.max_icon_data_bytes);
+        });
+    }
+    std::expected<void, sdk_error> replace_resource_template(resource_template descriptor,
+                                                             resource_template_handler handler) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_resource_template_upsert(staged, delta, std::move(descriptor),
+                std::move(handler), true, options_.max_icon_data_bytes);
+        });
+    }
+    std::expected<void, sdk_error> unregister_resource_template(std::string_view uri_template) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_resource_template_unregister(staged, delta, uri_template);
+        });
     }
     std::expected<void, sdk_error> register_prompt(prompt descriptor, prompt_handler handler) {
-        std::lock_guard lock(mutex_);
-        if (state_ != lifecycle::configuring) return local_error("Registration is frozen");
-        if (!handler || descriptor.name.empty() || !detail::server_policy::valid_text(descriptor.name) ||
-            !detail::server_policy::valid_text(descriptor.description) ||
-            !detail::valid_optional_text(descriptor.title) ||
-            !detail::valid_icons(descriptor.icons, options_.max_icon_data_bytes) ||
-            prompts_.contains(descriptor.name))
-            return local_error("Invalid prompt descriptor");
-        std::map<std::string, bool> names;
-        for (const auto& argument : descriptor.arguments)
-            if (argument.name.empty() || !detail::server_policy::valid_text(argument.name) ||
-                !detail::server_policy::valid_text(argument.description) ||
-                !detail::valid_optional_text(argument.title) ||
-                !names.emplace(argument.name, argument.required).second)
-                return local_error("Invalid prompt descriptor");
-        auto key = descriptor.name;
-        prompts_.emplace(std::move(key), registered_prompt{std::move(descriptor), std::move(handler)});
-        return {};
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_prompt_upsert(staged, delta, std::move(descriptor),
+                std::move(handler), false, options_.max_icon_data_bytes);
+        });
+    }
+    std::expected<void, sdk_error> replace_prompt(prompt descriptor, prompt_handler handler) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_prompt_upsert(staged, delta, std::move(descriptor),
+                std::move(handler), true, options_.max_icon_data_bytes);
+        });
+    }
+    std::expected<void, sdk_error> unregister_prompt(std::string_view name) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_prompt_unregister(staged, delta, name);
+        });
     }
     std::expected<void, sdk_error> register_prompt_completion(std::string prompt_name,
                                                               completion_handler handler) {
-        std::lock_guard lock(mutex_);
-        if (state_ != lifecycle::configuring) return local_error("Registration is frozen");
-        if (!handler || !prompts_.contains(prompt_name) || prompt_completions_.contains(prompt_name))
-            return local_error("Invalid prompt completion registration");
-        prompt_completions_.emplace(std::move(prompt_name), std::move(handler));
-        return {};
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta&) {
+            return detail::apply_prompt_completion_upsert(staged, std::move(prompt_name), std::move(handler), false);
+        });
+    }
+    std::expected<void, sdk_error> replace_prompt_completion(std::string prompt_name,
+                                                             completion_handler handler) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta&) {
+            return detail::apply_prompt_completion_upsert(staged, std::move(prompt_name), std::move(handler), true);
+        });
+    }
+    std::expected<void, sdk_error> unregister_prompt_completion(std::string_view prompt_name) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta&) {
+            return detail::apply_prompt_completion_unregister(staged, prompt_name);
+        });
     }
     std::expected<void, sdk_error> register_resource_template_completion(std::string uri_template,
                                                                          completion_handler handler) {
-        std::lock_guard lock(mutex_);
-        if (state_ != lifecycle::configuring) return local_error("Registration is frozen");
-        if (!handler || !resource_template_index_.contains(uri_template) ||
-            template_completions_.contains(uri_template))
-            return local_error("Invalid resource template completion registration");
-        template_completions_.emplace(std::move(uri_template), std::move(handler));
-        return {};
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta&) {
+            return detail::apply_template_completion_upsert(staged, std::move(uri_template), std::move(handler), false);
+        });
+    }
+    std::expected<void, sdk_error> replace_resource_template_completion(std::string uri_template,
+                                                                        completion_handler handler) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta&) {
+            return detail::apply_template_completion_upsert(staged, std::move(uri_template), std::move(handler), true);
+        });
+    }
+    std::expected<void, sdk_error> unregister_resource_template_completion(std::string_view uri_template) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta&) {
+            return detail::apply_template_completion_unregister(staged, uri_template);
+        });
     }
     std::expected<void, sdk_error> register_completion(completion_handler handler) {
-        std::lock_guard lock(mutex_);
-        if (state_ != lifecycle::configuring) return local_error("Registration is frozen");
-        if (!handler || fallback_completion_) return local_error("Invalid completion registration");
-        fallback_completion_ = std::move(handler);
-        return {};
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta&) {
+            return detail::apply_fallback_completion_upsert(staged, std::move(handler), false);
+        });
     }
+    std::expected<void, sdk_error> replace_completion(completion_handler handler) {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta&) {
+            return detail::apply_fallback_completion_upsert(staged, std::move(handler), true);
+        });
+    }
+    std::expected<void, sdk_error> unregister_completion() {
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta&) {
+            return detail::apply_fallback_completion_unregister(staged);
+        });
+    }
+    std::expected<void, sdk_error> update_registry(registry_batch batch) {
+        if (batch.empty()) {
+            std::lock_guard lock(mutex_);
+            if (!mutable_state()) return local_error("Server is stopping or stopped");
+            return {};
+        }
+        return commit_mutation([&](detail::registry_snapshot& staged, detail::registry_delta& delta) {
+            return detail::apply_registry_ops(staged, delta, std::move(batch.ops_), options_.max_icon_data_bytes);
+        });
+    }
+
+    [[nodiscard]] bool notify_log(log_level level, std::string_view logger,
+                                  const nlohmann::json& data) noexcept {
+        const request_context synthetic{
+            nullptr, {}, std::nullopt, std::nullopt, detail::request_sink_handle::inactive()};
+        return emit_log_impl(level, logger, data, synthetic, true);
+    }
+    [[nodiscard]] bool notify_log(log_level level, const nlohmann::json& data) noexcept {
+        return notify_log(level, std::string_view{}, data);
+    }
+    [[nodiscard]] bool notify_resource_updated(std::string_view uri) noexcept {
+        if (!options_.enable_resource_subscriptions || !detail::valid_resource_uri(uri)) return false;
+        try {
+            std::lock_guard lock(mutex_);
+            if (!serving() || protocol_ != connection::ready || !subscriptions_.contains(uri)) return false;
+            auto wire = detail::encode_resource_updated_notification(uri);
+            return wire.has_value() && emit_notification_locked(*wire);
+        } catch (...) { return false; }
+    }
+
     std::expected<void, sdk_error> start() {
         {
             std::lock_guard lock(mutex_);
             if (state_ != lifecycle::configuring) return local_error("Server already started or stopped");
             state_ = lifecycle::starting;
             if (options_.max_icon_data_bytes == 0 || options_.max_binary_content_bytes == 0 ||
+                options_.max_resource_subscriptions == 0 ||
+                !detail::valid_log_level(options_.default_log_level) ||
                 !detail::valid_server_info(info_, options_.max_icon_data_bytes) ||
                 !detail::valid_optional_text(options_.instructions) ||
                 (options_.list_page_size.has_value() && *options_.list_page_size == 0) ||
@@ -188,6 +235,7 @@ public:
                 state_ = lifecycle::stopped;
                 return local_error("Invalid server limits");
             }
+            active_log_level_ = options_.default_log_level;
         }
         try {
             auto executor = std::make_unique<detail::owned_executor>(options_.max_pending_requests);
@@ -221,6 +269,8 @@ public:
             if (state_ == lifecycle::stopped) return std::nullopt;
             state_ = lifecycle::stopping;
             protocol_ = connection::closing;
+            subscriptions_.clear();
+            ++subscriptions_version_;
             for (auto& op : inflight_) op->cancelled = true;
             return executor_.get();
         }();
@@ -256,22 +306,10 @@ public:
         { std::lock_guard lock(mutex_); state_ = lifecycle::stopped; }
         return true;
     }
+
 private:
     enum class lifecycle { configuring, starting, running, stopping, stopped };
     enum class connection { await_initialize, await_initialized, ready, closing };
-    struct registered_tool {
-        tool descriptor;
-        tool_handler handler;
-        detail::compiled_schema validator;
-        std::optional<detail::compiled_schema> output_validator;
-    };
-    struct registered_resource { resource descriptor; resource_handler handler; };
-    struct registered_resource_template {
-        resource_template descriptor;
-        resource_template_handler handler;
-        detail::compiled_uri_template compiled;
-    };
-    struct registered_prompt { prompt descriptor; prompt_handler handler; };
     struct operation { json_rpc_id id; bool cancelled = false; };
     struct completion {
         server* owner; std::shared_ptr<operation> op;
@@ -285,12 +323,40 @@ private:
         callback_scope(const callback_scope&) = delete;
         callback_scope& operator=(const callback_scope&) = delete;
         static bool contains(const server* value) noexcept {
-            for (auto* scope = active_; scope; scope = scope->previous) {
+            for (auto* scope = active_; scope != nullptr; scope = scope->previous) {
                 if (scope->owner == value) return true;
             }
             return false;
         }
     };
+    class bound_request_sinks final : public detail::request_sinks {
+        server& owner_;
+        const std::shared_ptr<operation>& op_;
+        const request_context& context_;
+    public:
+        bound_request_sinks(server& owner, const std::shared_ptr<operation>& op,
+                            const request_context& context) noexcept
+            : owner_(owner), op_(op), context_(context) {}
+        bool can_emit_progress() const noexcept override {
+            if (owner_.policy_.in_filter_scope()) return false;
+            std::lock_guard lock(owner_.mutex_);
+            return !op_->cancelled && owner_.serving() && owner_.protocol_ == connection::ready;
+        }
+        bool can_emit_log() const noexcept override {
+            if (!owner_.options_.enable_logging || owner_.policy_.in_filter_scope()) return false;
+            std::lock_guard lock(owner_.mutex_);
+            return owner_.serving() && owner_.protocol_ == connection::ready;
+        }
+        bool emit_progress(const progress_token& token, double value,
+                           std::optional<double> total, std::string_view message) const noexcept override {
+            return owner_.emit_progress_impl(op_, context_, token, value, total, message);
+        }
+        bool emit_log(log_level level, std::string_view logger,
+                      const nlohmann::json& data) const noexcept override {
+            return owner_.emit_log_impl(level, logger, data, context_, false);
+        }
+    };
+
     inline static thread_local callback_scope* active_ = nullptr;
     server_info info_;
     server_options options_;
@@ -301,25 +367,19 @@ private:
     std::function<std::expected<void, sdk_error>()> transport_wait_;
     std::function<std::expected<bool, sdk_error>(std::chrono::milliseconds)> transport_wait_for_;
     std::function<std::size_t()> transport_frame_limit_;
+    std::mutex mutation_mutex_;
     std::mutex mutex_;
     lifecycle state_ = lifecycle::configuring;
     connection protocol_ = connection::await_initialize;
-    std::map<std::string, registered_resource> resources_;
-    std::vector<registered_resource_template> resource_templates_;
-    std::map<std::string, std::size_t> resource_template_index_;
-    std::map<std::string, registered_prompt> prompts_;
-    std::map<std::string, registered_tool> tools_;
-    std::map<std::string, completion_handler> prompt_completions_;
-    std::map<std::string, completion_handler> template_completions_;
-    completion_handler fallback_completion_;
+    std::atomic<std::shared_ptr<const detail::registry_snapshot>> snapshot_;
+    log_level active_log_level_;
+    std::set<std::string, std::less<>> subscriptions_;
+    std::uint64_t subscriptions_version_ = 0;
     std::vector<std::shared_ptr<operation>> inflight_;
     std::unique_ptr<detail::owned_executor> executor_;
 
     static std::expected<void, sdk_error> local_error(const char* message) {
         return std::unexpected(sdk_error{sdk_errc::invalid_state, message});
-    }
-    static std::expected<void, sdk_error> schema_error(const char* message) {
-        return std::unexpected(sdk_error{sdk_errc::invalid_schema, message});
     }
     static response failure(json_rpc_id id, int code, const char* message) {
         response reply; reply.id = std::move(id); reply.err = error{code, message}; return reply;
@@ -332,15 +392,13 @@ private:
         reply.result = nlohmann::json{{"content", nlohmann::json::array({{{"type", "text"}, {"text", "Tool output rejected"}}})}, {"isError", true}};
         return reply;
     }
-    bool has_completions() const noexcept {
-        return static_cast<bool>(fallback_completion_) ||
-               !prompt_completions_.empty() || !template_completions_.empty();
-    }
+    bool serving() const noexcept { return state_ == lifecycle::starting || state_ == lifecycle::running; }
+    bool mutable_state() const noexcept { return state_ != lifecycle::stopping && state_ != lifecycle::stopped; }
     void complete(const std::shared_ptr<operation>& op) noexcept {
         std::lock_guard lock(mutex_); std::erase(inflight_, op);
     }
-    // Every response, including reader-side control/admission errors, passes
-    // the same final encoded-frame check while the server mutex is held.
+
+    // Every RPC response passes the final encoded-frame check while mutex_ is held.
     bool emit(response reply, std::string_view method = {}) {
         const auto limit = transport_frame_limit_();
         auto wire = nlohmann::json(reply);
@@ -352,11 +410,133 @@ private:
             wire = nlohmann::json(reply);
             if (!detail::server_policy::frame_fits(wire, limit)) return false;
         }
-        // A sanitized initialization error cannot establish a session. Send
-        // the bounded error, then let receive stop outside the server mutex.
         return transport_send_(wire).has_value() && !failed_initialization;
     }
-    bool serving() const noexcept { return state_ == lifecycle::starting || state_ == lifecycle::running; }
+    bool emit_notification_locked(const nlohmann::json& wire) noexcept {
+        try {
+            const auto limit = transport_frame_limit_();
+            if (!detail::server_policy::frame_fits(wire, limit)) return false;
+            return transport_send_(wire).has_value();
+        } catch (...) { return false; }
+    }
+    void emit_list_changed_locked(detail::list_changed_category category) noexcept {
+        try { (void)emit_notification_locked(detail::encode_list_changed_notification(category)); }
+        catch (...) {}
+    }
+    bool emit_if_active(const std::shared_ptr<operation>& op, response reply, std::string_view method) {
+        std::lock_guard lock(mutex_);
+        if (op->cancelled || !serving()) return true;
+        return emit(std::move(reply), method);
+    }
+
+    bool emit_progress_impl(const std::shared_ptr<operation>& op, const request_context& ctx,
+                            const progress_token& token, double value,
+                            std::optional<double> total, std::string_view message) noexcept {
+        if (policy_.in_filter_scope()) return false;
+        try {
+            {
+                std::lock_guard lock(mutex_);
+                if (op->cancelled || !serving() || protocol_ != connection::ready) return false;
+            }
+            auto wire = detail::encode_progress_notification(token, value, total, message, policy_, ctx);
+            if (!wire) return false;
+            std::lock_guard lock(mutex_);
+            if (op->cancelled || !serving() || protocol_ != connection::ready) return false;
+            return emit_notification_locked(*wire);
+        } catch (...) { return false; }
+    }
+    bool emit_log_impl(log_level level, std::string_view logger, const nlohmann::json& data,
+                       const request_context& ctx, bool enter_callback_scope) noexcept {
+        if (!options_.enable_logging || policy_.in_filter_scope() || !detail::valid_log_level(level))
+            return false;
+        try {
+            {
+                std::lock_guard lock(mutex_);
+                if (!serving() || protocol_ != connection::ready ||
+                    !detail::log_level_enabled(level, active_log_level_))
+                    return false;
+            }
+            std::optional<nlohmann::json> wire;
+            if (enter_callback_scope) {
+                callback_scope scope(this);
+                wire = detail::encode_log_notification(level, logger, data, policy_, ctx);
+            } else {
+                wire = detail::encode_log_notification(level, logger, data, policy_, ctx);
+            }
+            if (!wire) return false;
+            std::lock_guard lock(mutex_);
+            if (!serving() || protocol_ != connection::ready ||
+                !detail::log_level_enabled(level, active_log_level_))
+                return false;
+            return emit_notification_locked(*wire);
+        } catch (...) { return false; }
+    }
+
+    template<class Apply>
+    std::expected<void, sdk_error> commit_mutation(Apply&& apply_fn) {
+        std::shared_ptr<const detail::registry_snapshot> old_snap;
+        {
+            std::lock_guard mut_lock(mutation_mutex_);
+            {
+                std::lock_guard lock(mutex_);
+                if (!mutable_state()) return local_error("Server is stopping or stopped");
+            }
+            auto current = snapshot_.load(std::memory_order_acquire);
+            auto staged = std::make_shared<detail::registry_snapshot>(*current);
+            detail::registry_delta delta{};
+            if (auto res = apply_fn(*staged, delta); !res) return res;
+
+            std::uint64_t sub_ver = 0;
+            std::map<std::string, bool> evaluated;
+            std::vector<std::string> pending_check;
+            std::vector<std::string> dead_uris;
+            if (delta.resources_removed) {
+                std::lock_guard lock(mutex_);
+                if (!mutable_state()) return local_error("Server is stopping or stopped");
+                sub_ver = subscriptions_version_;
+                pending_check.assign(subscriptions_.begin(), subscriptions_.end());
+            }
+            for (;;) {
+                if (delta.resources_removed) {
+                    for (const auto& uri : pending_check) {
+                        if (!evaluated.contains(uri)) {
+                            const bool alive = staged->matches_resource_uri(uri);
+                            evaluated.emplace(uri, alive);
+                            if (!alive) dead_uris.push_back(uri);
+                        }
+                    }
+                    pending_check.clear();
+                }
+                std::lock_guard lock(mutex_);
+                if (!mutable_state()) return local_error("Server is stopping or stopped");
+                if (delta.resources_removed && subscriptions_version_ != sub_ver) {
+                    sub_ver = subscriptions_version_;
+                    for (const auto& uri : subscriptions_) {
+                        if (!evaluated.contains(uri)) pending_check.push_back(uri);
+                    }
+                    if (!pending_check.empty()) continue;
+                }
+                if (serving()) {
+                    if (delta.tools_changed) ++staged->tools_generation;
+                    if (delta.resources_changed) ++staged->resources_generation;
+                    if (delta.resource_templates_changed) ++staged->resource_templates_generation;
+                    if (delta.prompts_changed) ++staged->prompts_generation;
+                }
+                old_snap = snapshot_.exchange(std::move(staged), std::memory_order_acq_rel);
+                for (const auto& uri : dead_uris) subscriptions_.erase(uri);
+                if (serving() && protocol_ == connection::ready) {
+                    if (delta.tools_changed && options_.enable_tools_list_changed)
+                        emit_list_changed_locked(detail::list_changed_category::tools);
+                    if (delta.any_resource_surface_changed() && options_.enable_resources_list_changed)
+                        emit_list_changed_locked(detail::list_changed_category::resources);
+                    if (delta.prompts_changed && options_.enable_prompts_list_changed)
+                        emit_list_changed_locked(detail::list_changed_category::prompts);
+                }
+                break;
+            }
+        }
+        return {};
+    }
 
     void receive(const nlohmann::json& wire) {
         auto decoded = detail::decode_message(wire);
@@ -380,9 +560,7 @@ private:
                 (void)emit(failure(nullptr, error_code::invalid_request, "Duplicate in-flight request ID"));
                 protocol_ = connection::closing; close = true;
             } else if (req->method == "ping") {
-                response reply;
-                reply.id = req->id;
-                reply.result = nlohmann::json::object();
+                response reply; reply.id = req->id; reply.result = nlohmann::json::object();
                 close = !emit(std::move(reply), req->method);
             } else if (req->method == "initialize") {
                 close = !emit(initialize(*req), req->method);
@@ -391,6 +569,8 @@ private:
             } else if (auto parsed = detail::parse_progress_token(req->params);
                        parsed.status == detail::progress_token_status::invalid) {
                 close = !emit(failure(req->id, error_code::invalid_params, "Invalid progress token"), req->method);
+            } else if (req->method == "logging/setLevel") {
+                close = !emit(handle_logging_set_level_locked(*req), req->method);
             } else {
                 progress = std::move(parsed.token);
                 op = std::make_shared<operation>(req->id);
@@ -399,20 +579,33 @@ private:
         }
         if (close) { stop(); return; }
         if (!op) return;
-        // Capture destruction retires IDs even for discarded queued work.
-        // Executor capture destructors never run under the server mutex.
         auto done = std::make_shared<completion>(this, op);
         auto queued = executor_->enqueue(req->id, std::move(progress),
             [this, req = *req, op, done](const request_context& context) {
                 callback_scope scope(this);
                 { std::lock_guard lock(mutex_); if (op->cancelled || !serving()) return; }
+                if (req.method == "resources/subscribe" || req.method == "resources/unsubscribe") {
+                    bool ok = true;
+                    try {
+                        ok = req.method == "resources/subscribe"
+                            ? handle_resources_subscribe_atomic(req, op)
+                            : handle_resources_unsubscribe_atomic(req, op);
+                    } catch (...) {
+                        ok = emit_if_active(op, failure(req.id, error_code::internal_error, "Internal error"), req.method);
+                    }
+                    if (!ok) stop();
+                    return;
+                }
+                bound_request_sinks sinks(*this, op, context);
+                request_context bound = context;
+                bound.sinks = detail::request_sink_handle(&sinks);
+                auto snap = snapshot_.load(std::memory_order_acquire);
                 auto reply = [&] {
-                    try { return application(req, context); }
+                    try { return detail::dispatch_snapshot_request(req, bound, *snap, policy_, options_); }
                     catch (...) { return failure(req.id, error_code::internal_error, "Internal error"); }
                 }();
                 bool ok = true;
                 {
-                    // Cancellation and writer admission serialize on this lock.
                     std::lock_guard lock(mutex_);
                     if (!op->cancelled && serving()) ok = emit(std::move(reply), req.method);
                 }
@@ -431,6 +624,15 @@ private:
             if (!ok) stop();
         }
     }
+    response handle_logging_set_level_locked(const request& req) {
+        if (!options_.enable_logging)
+            return failure(req.id, error_code::method_not_found, "Method not found");
+        auto level = detail::parse_set_level_params(req.params);
+        if (!level) return failure(req.id, error_code::invalid_params, "Invalid logging level");
+        active_log_level_ = *level;
+        response reply; reply.id = req.id; reply.result = nlohmann::json::object();
+        return reply;
+    }
     response initialize(const request& req) {
         if (protocol_ != connection::await_initialize) return failure(req.id, error_code::invalid_request, "Initialization already attempted");
         if (!req.params || !req.params->is_object()) return failure(req.id, error_code::invalid_params, "Invalid initialize parameters");
@@ -440,14 +642,13 @@ private:
             !p["clientInfo"].contains("name") || !p["clientInfo"]["name"].is_string() ||
             !p["clientInfo"].contains("version") || !p["clientInfo"]["version"].is_string())
             return failure(req.id, error_code::invalid_params, "Invalid initialize parameters");
-        nlohmann::json capabilities = nlohmann::json::object();
-        if (!prompts_.empty()) capabilities["prompts"] = nlohmann::json::object();
-        if (!resources_.empty() || !resource_templates_.empty()) capabilities["resources"] = nlohmann::json::object();
-        if (!tools_.empty()) capabilities["tools"] = nlohmann::json::object();
-        if (has_completions()) capabilities["completions"] = nlohmann::json::object();
+        const auto snap = snapshot_.load(std::memory_order_acquire);
         response reply; reply.id = req.id;
-        reply.result = nlohmann::json{{"protocolVersion", "2025-11-25"}, {"capabilities", std::move(capabilities)},
-            {"serverInfo", nlohmann::json(info_)}};
+        reply.result = nlohmann::json{
+            {"protocolVersion", "2025-11-25"},
+            {"capabilities", detail::build_server_capabilities(*snap, options_)},
+            {"serverInfo", nlohmann::json(info_)}
+        };
         if (options_.instructions.has_value()) (*reply.result)["instructions"] = *options_.instructions;
         protocol_ = connection::await_initialized;
         return reply;
@@ -468,254 +669,58 @@ private:
         }
         if (cancelled) { callback_scope scope(this); executor_->cancel(cancelled->id); }
     }
-    template<class Map, class Emit>
-    response list_page(const request& req, detail::list_method method, const char* field,
-                       const Map& items, Emit&& emit_item) const {
-        std::optional<std::string_view> cursor;
-        if (req.params) {
-            if (!req.params->is_object()) return failure(req.id, error_code::invalid_params, "Invalid list parameters");
-            if (req.params->contains("cursor")) {
-                if (!(*req.params)["cursor"].is_string())
-                    return failure(req.id, error_code::invalid_params, "Invalid pagination cursor");
-                cursor = (*req.params)["cursor"].get_ref<const std::string&>();
-            }
-        }
-        auto slice = detail::paginate_static(items.size(), options_.list_page_size, cursor, method);
-        if (!slice) return failure(req.id, error_code::invalid_params, "Invalid pagination cursor");
-        auto out = nlohmann::json::array();
-        auto it = items.begin();
-        std::advance(it, static_cast<std::ptrdiff_t>(slice->begin));
-        for (std::size_t i = slice->begin; i < slice->end; ++i, ++it) out.push_back(emit_item(*it));
-        response reply; reply.id = req.id;
-        reply.result = nlohmann::json{{field, std::move(out)}};
-        if (slice->next_cursor) (*reply.result)["nextCursor"] = std::move(*slice->next_cursor);
-        return reply;
-    }
-    response handle_tools_call(const request& req, const request_context& context) {
-        if (!req.params || !req.params->is_object() || !req.params->contains("name") || !(*req.params)["name"].is_string() ||
-            (req.params->contains("arguments") && !(*req.params)["arguments"].is_object()))
-            return failure(req.id, error_code::invalid_params, "Invalid tool parameters");
-        const auto found = tools_.find((*req.params)["name"].get_ref<const std::string&>());
-        if (found == tools_.end()) return failure(req.id, error_code::invalid_params, "Unknown tool");
-        if (!policy_.allow(found->first, context)) {
-            auto denied = failure(req.id, -32050, "Access denied");
-            denied.err->data = nlohmann::json{{"reason", "access_denied"}};
-            return denied;
-        }
-        if (!policy_.consume()) {
-            auto limited = failure(req.id, -32051, "Rate limited");
-            limited.err->data = nlohmann::json{{"reason", "rate_limited"}};
-            return limited;
-        }
-        auto arguments = req.params->value("arguments", nlohmann::json::object());
-        auto valid = found->second.validator.validate(arguments);
-        if (!valid) {
-            if (valid.error().kind != detail::validation_failure_kind::instance_mismatch)
-                return failure(req.id, error_code::internal_error, "Internal error");
-            std::string message = "Tool arguments do not match schema";
-            const auto& instance_pointer = valid.error().instance_pointer;
-            const auto& schema_pointer = valid.error().schema_pointer;
-            if (!instance_pointer.empty() && !schema_pointer.empty())
-                message += " (instance: " + instance_pointer + ", schema: " + schema_pointer + ")";
-            else if (!instance_pointer.empty())
-                message += " (instance: " + instance_pointer + ")";
-            else if (!schema_pointer.empty())
-                message += " (schema: " + schema_pointer + ")";
-            auto text = policy_.filter(req.method, message, context);
-            if (!text) return tool_failure(req.id);
-            response reply; reply.id = req.id;
-            reply.result = nlohmann::json{{"content", nlohmann::json::array({{{"type", "text"}, {"text", std::move(*text)}}})}, {"isError", true}};
-            return reply;
-        }
-        auto result = found->second.handler(arguments, context);
-        response reply; reply.id = req.id;
-        if (!result) {
-            auto filtered = policy_.filter(req.method, result.error().public_message, context);
-            if (!filtered) return tool_failure(req.id);
-            reply.result = nlohmann::json{{"content", nlohmann::json::array({{{"type", "text"}, {"text", std::move(*filtered)}}})}, {"isError", true}};
-            return reply;
-        }
-        auto encoded = detail::encode_tool_success(*result, found->second.output_validator, policy_, options_, context);
-        if (!encoded) return tool_failure(req.id);
-        reply.result = std::move(*encoded);
-        return reply;
-    }
-    response handle_prompts_get(const request& req, const request_context& context) const {
-        if (!req.params || !req.params->is_object() || !req.params->contains("name") || !(*req.params)["name"].is_string() ||
-            (req.params->contains("arguments") && !(*req.params)["arguments"].is_object()))
-            return failure(req.id, error_code::invalid_params, "Invalid prompt parameters");
-        const auto found = prompts_.find((*req.params)["name"].get_ref<const std::string&>());
-        if (found == prompts_.end()) return failure(req.id, error_code::invalid_params, "Unknown prompt");
-        const auto arguments = req.params->value("arguments", nlohmann::json::object());
-        std::map<std::string, std::string> values;
-        for (auto it = arguments.begin(); it != arguments.end(); ++it) {
-            const auto& descriptors = found->second.descriptor.arguments;
-            if (!it.value().is_string() || std::none_of(descriptors.begin(), descriptors.end(),
-                [&](const auto& argument) { return argument.name == it.key(); }))
-                return failure(req.id, error_code::invalid_params, "Invalid prompt arguments");
-            values.emplace(it.key(), it.value().get<std::string>());
-        }
-        for (const auto& argument : found->second.descriptor.arguments)
-            if (argument.required && !values.contains(argument.name))
-                return failure(req.id, error_code::invalid_params, "Invalid prompt arguments");
-        auto result = found->second.handler(values, context);
-        if (!result) return failure(req.id, error_code::internal_error, "Internal error");
-        auto messages = nlohmann::json::array();
-        for (const auto& message : result->messages) {
-            if (message.role != prompt_role::user && message.role != prompt_role::assistant)
-                return failure(req.id, error_code::internal_error, "Internal error");
-            auto content = detail::encode_content_block(message.content, req.method, policy_, options_, context);
-            if (!content) return failure(req.id, error_code::internal_error, "Internal error");
-            messages.push_back({{"role", message.role == prompt_role::user ? "user" : "assistant"},
-                                {"content", std::move(*content)}});
-        }
-        response reply; reply.id = req.id;
-        reply.result = nlohmann::json{{"messages", std::move(messages)}};
-        if (result->description) {
-            auto description = policy_.filter(req.method, *result->description, context);
-            if (!description) return failure(req.id, error_code::internal_error, "Internal error");
-            (*reply.result)["description"] = std::move(*description);
-        }
-        return reply;
-    }
-    response encode_resource_reply(const request& req, const std::string& uri,
-                                   const std::optional<std::string>& fallback_mime,
-                                   const std::expected<resource_result, handler_error>& result,
-                                   const request_context& context) const {
-        if (!result || result->contents.empty())
-            return failure(req.id, error_code::internal_error, "Internal error");
-        auto contents = nlohmann::json::array();
-        for (const auto& rc : result->contents) {
-            auto encoded = detail::encode_resource_contents(
-                rc, uri, fallback_mime, req.method, policy_, options_, context);
-            if (!encoded) return failure(req.id, error_code::internal_error, "Internal error");
-            contents.push_back(std::move(*encoded));
-        }
-        response reply; reply.id = req.id;
-        reply.result = nlohmann::json{{"contents", std::move(contents)}};
-        return reply;
-    }
-    response handle_resources_read(const request& req, const request_context& context) const {
-        if (!req.params || !req.params->is_object() || !req.params->contains("uri") ||
-            !(*req.params)["uri"].is_string())
-            return failure(req.id, error_code::invalid_params, "Invalid resource parameters");
-        const auto& uri = (*req.params)["uri"].get_ref<const std::string&>();
-        if (!detail::valid_resource_uri(uri))
-            return failure(req.id, error_code::invalid_params, "Invalid resource parameters");
-        if (const auto found = resources_.find(uri); found != resources_.end())
-            return encode_resource_reply(req, uri, found->second.descriptor.mimeType,
-                                         found->second.handler(context), context);
-        for (const auto& entry : resource_templates_)
-            if (auto vars = entry.compiled.match(uri))
-                return encode_resource_reply(req, uri, entry.descriptor.mimeType,
-                                             entry.handler(uri, *vars, context), context);
-        return failure(req.id, -32002, "Resource not found");
-    }
-    response handle_completion(const request& req, const request_context& context) const {
-        if (!has_completions()) return failure(req.id, error_code::method_not_found, "Method not found");
-        if (!req.params || !req.params->is_object() ||
-            !req.params->contains("ref") || !(*req.params)["ref"].is_object() ||
-            !req.params->contains("argument") || !(*req.params)["argument"].is_object())
-            return failure(req.id, error_code::invalid_params, "Invalid completion parameters");
-        const auto& ref = (*req.params)["ref"];
-        const auto& arg = (*req.params)["argument"];
-        if (!ref.contains("type") || !ref["type"].is_string() ||
-            !arg.contains("name") || !arg["name"].is_string() ||
-            !arg.contains("value") || !arg["value"].is_string())
-            return failure(req.id, error_code::invalid_params, "Invalid completion parameters");
-        completion_request creq{};
-        creq.argument_name = arg["name"].get<std::string>();
-        creq.argument_value = arg["value"].get<std::string>();
-        if (req.params->contains("context")) {
-            const auto& ctx = (*req.params)["context"];
-            if (!ctx.is_object())
-                return failure(req.id, error_code::invalid_params, "Invalid completion context");
-            if (ctx.contains("arguments")) {
-                if (!ctx["arguments"].is_object())
-                    return failure(req.id, error_code::invalid_params, "Invalid completion context");
-                for (auto it = ctx["arguments"].begin(); it != ctx["arguments"].end(); ++it) {
-                    if (!it.value().is_string())
-                        return failure(req.id, error_code::invalid_params, "Invalid completion context");
-                    creq.context_arguments.emplace(it.key(), it.value().get<std::string>());
+    bool handle_resources_subscribe_atomic(const request& req, const std::shared_ptr<operation>& op) {
+        if (!options_.enable_resource_subscriptions)
+            return emit_if_active(op, failure(req.id, error_code::method_not_found, "Method not found"), req.method);
+        auto uri = detail::parse_resource_subscription_params(req.params);
+        if (!uri)
+            return emit_if_active(op, failure(req.id, error_code::invalid_params, "Invalid resource parameters"), req.method);
+        auto checked_snap = snapshot_.load(std::memory_order_acquire);
+        if (!checked_snap->matches_resource_uri(*uri))
+            return emit_if_active(op, failure(req.id, -32002, "Resource not found"), req.method);
+        std::set<std::string, std::less<>> staged_holder;
+        staged_holder.emplace(*uri);
+        auto node = staged_holder.extract(staged_holder.begin());
+        for (;;) {
+            std::shared_ptr<const detail::registry_snapshot> cur;
+            {
+                std::lock_guard lock(mutex_);
+                if (op->cancelled || !serving()) return true;
+                cur = snapshot_.load(std::memory_order_acquire);
+                if (cur == checked_snap) {
+                    if (subscriptions_.contains(*uri)) {
+                        response reply; reply.id = req.id; reply.result = nlohmann::json::object();
+                        return emit(std::move(reply), req.method);
+                    }
+                    if (subscriptions_.size() >= options_.max_resource_subscriptions) {
+                        auto limited = failure(req.id, -32053, "Subscription limit reached");
+                        limited.err->data = nlohmann::json{{"reason", "subscription_limit"}};
+                        return emit(std::move(limited), req.method);
+                    }
+                    response reply; reply.id = req.id; reply.result = nlohmann::json::object();
+                    if (!emit(std::move(reply), req.method)) return false;
+                    subscriptions_.insert(std::move(node));
+                    ++subscriptions_version_;
+                    return true;
                 }
             }
+            if (!cur->matches_resource_uri(*uri))
+                return emit_if_active(op, failure(req.id, -32002, "Resource not found"), req.method);
+            checked_snap = std::move(cur);
         }
-        const completion_handler* handler = nullptr;
-        const auto& ref_type = ref["type"].get_ref<const std::string&>();
-        if (ref_type == "ref/prompt") {
-            if (!ref.contains("name") || !ref["name"].is_string())
-                return failure(req.id, error_code::invalid_params, "Invalid completion reference");
-            const auto& name = ref["name"].get_ref<const std::string&>();
-            const auto found = prompts_.find(name);
-            if (found == prompts_.end())
-                return failure(req.id, error_code::invalid_params, "Unknown prompt reference");
-            const auto& args = found->second.descriptor.arguments;
-            if (std::none_of(args.begin(), args.end(),
-                             [&](const auto& a) { return a.name == creq.argument_name; }))
-                return failure(req.id, error_code::invalid_params, "Unknown prompt argument");
-            creq.kind = completion_ref_kind::prompt;
-            creq.target = name;
-            if (const auto it = prompt_completions_.find(name); it != prompt_completions_.end())
-                handler = &it->second;
-            else if (fallback_completion_)
-                handler = &fallback_completion_;
-        } else if (ref_type == "ref/resource") {
-            if (!ref.contains("uri") || !ref["uri"].is_string())
-                return failure(req.id, error_code::invalid_params, "Invalid completion reference");
-            const auto& uri_tpl = ref["uri"].get_ref<const std::string&>();
-            const auto found = resource_template_index_.find(uri_tpl);
-            if (found == resource_template_index_.end() ||
-                !resource_templates_[found->second].compiled.has_variable(creq.argument_name))
-                return failure(req.id, error_code::invalid_params, "Unknown resource template reference");
-            creq.kind = completion_ref_kind::resource_template;
-            creq.target = uri_tpl;
-            if (const auto it = template_completions_.find(uri_tpl); it != template_completions_.end())
-                handler = &it->second;
-            else if (fallback_completion_)
-                handler = &fallback_completion_;
-        } else {
-            return failure(req.id, error_code::invalid_params, "Invalid completion reference");
-        }
-        response reply; reply.id = req.id;
-        if (!handler) {
-            reply.result = nlohmann::json{{"completion", {{"values", nlohmann::json::array()}}}};
-            return reply;
-        }
-        auto res = (*handler)(creq, context);
-        if (!res || res->values.size() > 100 ||
-            (res->total.has_value() && *res->total < res->values.size()))
-            return failure(req.id, error_code::internal_error, "Internal error");
-        auto values = nlohmann::json::array();
-        for (const auto& value : res->values) {
-            auto filtered = policy_.filter(req.method, value, context);
-            if (!filtered) return failure(req.id, error_code::internal_error, "Internal error");
-            values.push_back(std::move(*filtered));
-        }
-        nlohmann::json completion_obj = {{"values", std::move(values)}};
-        if (res->total.has_value()) completion_obj["total"] = *res->total;
-        if (res->has_more.has_value()) completion_obj["hasMore"] = *res->has_more;
-        reply.result = nlohmann::json{{"completion", std::move(completion_obj)}};
-        return reply;
     }
-    response application(const request& req, const request_context& context) {
-        if (req.method == "tools/list")
-            return list_page(req, detail::list_method::tools, "tools", tools_,
-                             [](const auto& entry) -> const auto& { return entry.second.descriptor; });
-        if (req.method == "tools/call") return handle_tools_call(req, context);
-        if (req.method == "prompts/list")
-            return list_page(req, detail::list_method::prompts, "prompts", prompts_,
-                             [](const auto& entry) -> const auto& { return entry.second.descriptor; });
-        if (req.method == "prompts/get") return handle_prompts_get(req, context);
-        if (req.method == "resources/templates/list")
-            return list_page(req, detail::list_method::resource_templates, "resourceTemplates",
-                             resource_template_index_,
-                             [this](const auto& entry) -> const auto& { return resource_templates_[entry.second].descriptor; });
-        if (req.method == "resources/list")
-            return list_page(req, detail::list_method::resources, "resources", resources_,
-                             [](const auto& entry) -> const auto& { return entry.second.descriptor; });
-        if (req.method == "resources/read") return handle_resources_read(req, context);
-        if (req.method == "completion/complete") return handle_completion(req, context);
-        return failure(req.id, error_code::method_not_found, "Method not found");
+    bool handle_resources_unsubscribe_atomic(const request& req, const std::shared_ptr<operation>& op) {
+        if (!options_.enable_resource_subscriptions)
+            return emit_if_active(op, failure(req.id, error_code::method_not_found, "Method not found"), req.method);
+        auto uri = detail::parse_resource_subscription_params(req.params);
+        if (!uri)
+            return emit_if_active(op, failure(req.id, error_code::invalid_params, "Invalid resource parameters"), req.method);
+        std::lock_guard lock(mutex_);
+        if (op->cancelled || !serving()) return true;
+        response reply; reply.id = req.id; reply.result = nlohmann::json::object();
+        if (!emit(std::move(reply), req.method)) return false;
+        if (const auto it = subscriptions_.find(*uri); it != subscriptions_.end()) subscriptions_.erase(it);
+        return true;
     }
 };
 } // namespace synapse

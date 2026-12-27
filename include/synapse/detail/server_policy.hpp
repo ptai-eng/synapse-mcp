@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <exception>
+#include <mutex>
 #include <ostream>
 #include <streambuf>
 #include <string>
@@ -14,12 +15,34 @@
 
 namespace synapse::detail {
 
-// All admission and filter calls are serialized by the server's application worker.
+// Admission (allow/consume) runs exclusively on the single application worker.
+// Custom filter_output calls are serialized by filter_mutex_ across the worker
+// and out-of-band server::notify_log callers (ADR-007 §2.3).
 class server_policy {
     const server_options& options_;
     double tokens_;
     std::chrono::steady_clock::time_point last_;
     bool clock_started_ = false;
+    mutable std::mutex filter_mutex_;
+
+    struct filter_scope {
+        const server_policy* owner;
+        filter_scope* previous;
+        explicit filter_scope(const server_policy* value) noexcept
+            : owner(value), previous(active_filter_) {
+            active_filter_ = this;
+        }
+        ~filter_scope() { active_filter_ = previous; }
+        filter_scope(const filter_scope&) = delete;
+        filter_scope& operator=(const filter_scope&) = delete;
+        [[nodiscard]] static bool contains(const server_policy* value) noexcept {
+            for (auto* scope = active_filter_; scope != nullptr; scope = scope->previous) {
+                if (scope->owner == value) return true;
+            }
+            return false;
+        }
+    };
+    inline static thread_local filter_scope* active_filter_ = nullptr;
 
     class counting_buffer : public std::streambuf {
         std::size_t size_ = 0;
@@ -71,12 +94,25 @@ public:
         catch (const nlohmann::json::exception&) { return false; }
     }
 
+    [[nodiscard]] bool has_output_filter() const noexcept {
+        return static_cast<bool>(options_.filter_output);
+    }
+
+    [[nodiscard]] bool in_filter_scope() const noexcept {
+        return filter_scope::contains(this);
+    }
+
     std::expected<std::string, handler_error> filter(std::string_view operation,
         std::string_view text, const request_context& context) const {
         if (!valid_text(text)) return std::unexpected(handler_error{"Invalid output"});
         std::string result(text);
         if (options_.filter_output) {
-            auto filtered = options_.filter_output(operation, text, context);
+            if (in_filter_scope()) return std::unexpected(handler_error{"Invalid output"});
+            request_context safe_context = context;
+            safe_context.sinks = request_sink_handle::inactive();
+            std::lock_guard lock(filter_mutex_);
+            filter_scope scope(this);
+            auto filtered = options_.filter_output(operation, text, safe_context);
             if (!filtered || !valid_text(*filtered)) return std::unexpected(handler_error{"Invalid output"});
             result = std::move(*filtered);
         }
