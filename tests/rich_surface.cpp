@@ -28,6 +28,7 @@ struct fake_transport {
     std::mutex mutex;
     std::condition_variable changed;
     std::vector<json> output;
+    std::vector<json> notifications;
     std::atomic<bool> stopped{false};
     std::atomic<std::size_t> frame_capacity{1'048'576};
 
@@ -45,9 +46,20 @@ struct fake_transport {
 
     std::expected<void, synapse::sdk_error> send(const json& wire) {
         std::lock_guard lock(mutex);
-        output.push_back(wire);
+        if (!wire.contains("id") && wire.contains("method")) {
+            notifications.push_back(wire);
+        } else {
+            output.push_back(wire);
+        }
         changed.notify_all();
         return {};
+    }
+
+    std::vector<json> drain_notifications() {
+        std::lock_guard lock(mutex);
+        std::vector<json> drained;
+        drained.swap(notifications);
+        return drained;
     }
 
     void stop() noexcept {
@@ -1095,7 +1107,7 @@ TEST_CASE("v050.rich_surface.metadata_icons_server_info_and_instructions", "[v05
         const auto init = transport.initialize_session();
         CHECK_FALSE(init["result"].contains("instructions"));
         const auto& info = init["result"]["serverInfo"];
-        CHECK(info == json{{"name", "synapse-mcp-server"}, {"version", "0.5.0"}});
+        CHECK(info == json{{"name", "synapse-mcp-server"}, {"version", "0.6.0"}});
         server.stop();
         REQUIRE(server.wait());
     }
@@ -1492,22 +1504,33 @@ TEST_CASE("v050.rich_surface.request_context_v2_progress_token", "[v050][rich_su
     REQUIRE(server.start());
     (void)transport.initialize_session();
 
-    auto assert_v2_invariants = [&](bool expect_token) {
+    auto assert_v2_invariants = [&](bool expect_token, const json& expected_wire_token = nullptr) {
         std::lock_guard lock(capture_mutex);
         CHECK(captured_has_progress == expect_token);
         CHECK(captured_progress.has_value() == expect_token);
         CHECK(captured_deadline_absent);
-        CHECK_FALSE(captured_can_report);
+        CHECK(captured_can_report == expect_token);
         CHECK_FALSE(captured_can_log);
-        CHECK_FALSE(captured_report_result);
+        CHECK(captured_report_result == expect_token);
         CHECK_FALSE(captured_log_result);
+        const auto notifs = transport.drain_notifications();
+        if (expect_token) {
+            REQUIRE(notifs.size() == 1);
+            CHECK(notifs[0]["method"] == "notifications/progress");
+            CHECK(notifs[0]["params"]["progressToken"] == expected_wire_token);
+            CHECK(notifs[0]["params"]["progress"] == 5.0);
+            CHECK(notifs[0]["params"]["total"] == 10.0);
+            CHECK(notifs[0]["params"]["message"] == "step");
+        } else {
+            CHECK(notifs.empty());
+        }
     };
 
     // 1. String progressToken on tools/call.
     const auto str_tok = transport.request(
         1, "tools/call", {{"name", "ctx_tool"}, {"_meta", {{"progressToken", "tok-alpha-9"}}}});
     REQUIRE(str_tok.contains("result"));
-    assert_v2_invariants(true);
+    assert_v2_invariants(true, json("tok-alpha-9"));
     {
         std::lock_guard lock(capture_mutex);
         REQUIRE(std::holds_alternative<std::string>(*captured_progress));
@@ -1520,7 +1543,7 @@ TEST_CASE("v050.rich_surface.request_context_v2_progress_token", "[v050][rich_su
     const auto u64_tok = transport.request(
         2, "resources/read", {{"uri", "app://ctx"}, {"_meta", {{"progressToken", above_i64_max}}}});
     REQUIRE(u64_tok.contains("result"));
-    assert_v2_invariants(true);
+    assert_v2_invariants(true, json(above_i64_max));
     {
         std::lock_guard lock(capture_mutex);
         REQUIRE(std::holds_alternative<std::uint64_t>(*captured_progress));
@@ -1532,7 +1555,7 @@ TEST_CASE("v050.rich_surface.request_context_v2_progress_token", "[v050][rich_su
     const auto i64_tok = transport.request(
         3, "prompts/get", {{"name", "ctx_prompt"}, {"_meta", {{"progressToken", neg_token}}}});
     REQUIRE(i64_tok.contains("result"));
-    assert_v2_invariants(true);
+    assert_v2_invariants(true, json(neg_token));
     {
         std::lock_guard lock(capture_mutex);
         REQUIRE(std::holds_alternative<std::int64_t>(*captured_progress));

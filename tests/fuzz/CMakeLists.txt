@@ -6,6 +6,7 @@ set(_synapse_fuzz_targets
     uri_validator
     uri_template
     cursor_codec
+    notification_codec
 )
 
 foreach(_name IN LISTS _synapse_fuzz_targets)

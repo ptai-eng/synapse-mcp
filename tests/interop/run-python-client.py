@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Independent Python MCP SDK (mcp) interop verification harness for Synapse MCP v0.5.0.
+"""Independent Python MCP SDK (mcp) interop verification harness for Synapse MCP v0.6.0.
 
 Exercises the native_status server binary over stdio using the official Python
 MCP SDK (ClientSession + stdio_client), captures every raw JSON-RPC message
-verbatim via an anyio memory-object-stream tap, validates the full v0.5.0
-protocol surface (positive flows + paginated resources + -32602 invalid cursor
-negative control), and writes sanitized evidence JSON with zero local paths.
+verbatim via an anyio memory-object-stream tap, validates the full v0.6.0
+protocol surface (positive flows, server-to-client notifications, dynamic
+capability mutations, paginated resources, and stale/invalid cursor -32602
+negative controls), and writes sanitized evidence JSON with zero local paths.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from mcp.shared.message import SessionMessage
 
 EXPECTED_REVISION = "2025-11-25"
 EXPECTED_SERVER_NAME = "native-status"
-EXPECTED_SERVER_VERSION = "0.5.0"
+EXPECTED_SERVER_VERSION = "0.6.0"
 EXPECTED_SERVER_TITLE = "Synapse Native Status Server"
 EXPECTED_WEBSITE_URL = "https://github.com/ptai-eng/synapse-mcp"
 EXPECTED_COUNTER_SCOPE = "app.status tool invocations"
@@ -226,10 +227,28 @@ async def run_main_session(
     binary_path: Path,
     transcript: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Run the full unpaginated v0.5.0 surface check against native_status."""
+    """Run the full unpaginated v0.6.0 surface check against native_status."""
     checks: dict[str, Any] = {}
     neg_state: dict[str, str | None] = {"name": None}
     params = StdioServerParameters(command=str(binary_path), args=[])
+    log_events: list[types.LoggingMessageNotificationParams] = []
+    resource_updates: list[str] = []
+    tool_list_changed_count = 0
+    resource_list_changed_count = 0
+
+    async def on_log(log_params: types.LoggingMessageNotificationParams) -> None:
+        log_events.append(log_params)
+
+    async def on_message(message: types.ServerNotification | Exception) -> None:
+        nonlocal tool_list_changed_count, resource_list_changed_count
+        if isinstance(message, Exception):
+            raise message
+        if isinstance(message, types.ResourceUpdatedNotification):
+            resource_updates.append(str(message.params.uri))
+        elif isinstance(message, types.ToolListChangedNotification):
+            tool_list_changed_count += 1
+        elif isinstance(message, types.ResourceListChangedNotification):
+            resource_list_changed_count += 1
 
     with anyio.fail_after(SESSION_TIMEOUT_SECONDS):
         async with stdio_client(params, errlog=sys.stderr) as (raw_read, raw_write):
@@ -240,9 +259,11 @@ async def run_main_session(
                     read_stream,
                     write_stream,
                     read_timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+                    logging_callback=on_log,
+                    message_handler=on_message,
                     client_info=types.Implementation(
                         name="synapse-python-interop",
-                        version="0.5.0",
+                        version="0.6.0",
                     ),
                     validate_tool_results=True,
                 ) as session:
@@ -277,8 +298,13 @@ async def run_main_session(
                         "Expected non-empty initialize.instructions"
                     )
                     assert init.capabilities.tools is not None, "Expected capabilities.tools"
+                    assert init.capabilities.tools.list_changed is True, "Expected tools.listChanged == True"
                     assert init.capabilities.resources is not None, "Expected capabilities.resources"
+                    assert init.capabilities.resources.list_changed is True, "Expected resources.listChanged == True"
+                    assert init.capabilities.resources.subscribe is True, "Expected resources.subscribe == True"
                     assert init.capabilities.prompts is not None, "Expected capabilities.prompts"
+                    assert init.capabilities.prompts.list_changed is True, "Expected prompts.listChanged == True"
+                    assert init.capabilities.logging is not None, "Expected capabilities.logging"
                     assert init.capabilities.completions is not None, "Expected capabilities.completions"
 
                     checks["initialize"] = {
@@ -291,7 +317,7 @@ async def run_main_session(
                             "iconCount": len(init.server_info.icons),
                         },
                         "hasInstructions": True,
-                        "capabilities": ["tools", "resources", "prompts", "completions"],
+                        "capabilities": ["tools", "resources", "prompts", "logging", "completions"],
                     }
 
                     # 2. tools/list
@@ -314,7 +340,8 @@ async def run_main_session(
                     if status_tool.icons[0].src.startswith("data:image/png;base64,"):
                         verify_png_data_uri(status_tool.icons[0].src, "app.status.icons[0]")
 
-                    # 3. tools/call app.status {}
+                    # 3. resources/subscribe -> tools/call app.status {} -> notifications/resources/updated -> unsubscribe
+                    await session.subscribe_resource("app://status")
                     call_res = await session.call_tool("app.status", {})
                     assert call_res.is_error is not True, "tools/call app.status returned isError=True"
                     structured = assert_status_payload(
@@ -334,6 +361,84 @@ async def run_main_session(
                     assert fallback_json == structured, (
                         f"tools/call fallback text JSON {fallback_json!r} != structuredContent {structured!r}"
                     )
+                    assert resource_updates == ["app://status"], (
+                        f"Expected ['app://status'] update notification, got {resource_updates!r}"
+                    )
+                    await session.unsubscribe_resource("app://status")
+                    after_unsub = await session.call_tool(
+                        "app.mutate_demo", {"action": "notify_status"}
+                    )
+                    assert after_unsub.structured_content == {
+                        "action": "notify_status",
+                        "applied": False,
+                    }, f"Expected notify_status after unsubscribe to be unapplied, got {after_unsub.structured_content!r}"
+                    assert resource_updates == ["app://status"], (
+                        "Received resource update after unsubscribe"
+                    )
+
+                    # 3b. logging/setLevel + notifications/progress + notifications/message threshold
+                    await session.set_logging_level("warning")
+                    progress_events: list[tuple[float, float | None, str | None]] = []
+
+                    async def on_progress(
+                        progress: float, total: float | None, message: str | None
+                    ) -> None:
+                        progress_events.append((progress, total, message))
+
+                    progress_res = await session.call_tool(
+                        "app.progress_demo",
+                        {"steps": 3, "logger": "python-interop"},
+                        progress_callback=on_progress,
+                    )
+                    assert progress_res.structured_content == {
+                        "steps": 3,
+                        "progress_emitted": 3,
+                        "logs_emitted": 1,
+                    }, f"Unexpected app.progress_demo output: {progress_res.structured_content!r}"
+                    assert len(progress_events) == 3, (
+                        f"Expected 3 progress notifications, got {progress_events!r}"
+                    )
+                    assert [e[0] for e in progress_events] == [1.0, 2.0, 3.0]
+                    assert [e[1] for e in progress_events] == [3.0, 3.0, 3.0]
+                    assert progress_events[2][2] == "step 3/3"
+                    assert len(log_events) == 1, (
+                        f"Expected exactly 1 warning log notification, got {log_events!r}"
+                    )
+                    assert log_events[0].level == "warning"
+                    assert log_events[0].logger == "python-interop"
+                    assert log_events[0].data == {"event": "progress_demo_warning", "steps": 3}
+
+                    # 3c. Dynamic tool mutation + notifications/tools/list_changed
+                    add_tool_res = await session.call_tool(
+                        "app.mutate_demo", {"action": "add_tool"}
+                    )
+                    assert add_tool_res.structured_content == {
+                        "action": "add_tool",
+                        "applied": True,
+                    }
+                    assert tool_list_changed_count == 1
+                    tools_after_add = await session.list_tools()
+                    assert any(t.name == "app.dynamic_ping" for t in tools_after_add.tools)
+                    dyn_ping_res = await session.call_tool("app.dynamic_ping", {})
+                    assert dyn_ping_res.structured_content == {"dynamic": True, "ok": True}
+                    rem_tool_res = await session.call_tool(
+                        "app.mutate_demo", {"action": "remove_tool"}
+                    )
+                    assert rem_tool_res.structured_content == {
+                        "action": "remove_tool",
+                        "applied": True,
+                    }
+                    assert tool_list_changed_count == 2
+                    tools_after_rem = await session.list_tools()
+                    assert not any(t.name == "app.dynamic_ping" for t in tools_after_rem.tools)
+
+                    checks["notifications"] = {
+                        "progressCount": len(progress_events),
+                        "logWarningCount": len(log_events),
+                        "resourceUpdateUris": list(resource_updates),
+                        "toolListChangedCount": tool_list_changed_count,
+                        "resourceListChangedCount": resource_list_changed_count,
+                    }
 
                     checks["tools"] = {
                         "toolName": status_tool.name,
@@ -535,9 +640,17 @@ async def run_paginated_session(
     binary_path: Path,
     transcript: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Run paginated resources/list (--page-size=1) + -32602 invalid cursor negative control."""
+    """Run paginated resources/list (--page-size=1) + stale/invalid cursor -32602 controls."""
     neg_state: dict[str, str | None] = {"name": None}
     params = StdioServerParameters(command=str(binary_path), args=["--page-size=1"])
+    paged_res_list_changed = 0
+
+    async def on_paged_message(message: types.ServerNotification | Exception) -> None:
+        nonlocal paged_res_list_changed
+        if isinstance(message, Exception):
+            raise message
+        if isinstance(message, types.ResourceListChangedNotification):
+            paged_res_list_changed += 1
 
     with anyio.fail_after(SESSION_TIMEOUT_SECONDS):
         async with stdio_client(params, errlog=sys.stderr) as (raw_read, raw_write):
@@ -548,9 +661,10 @@ async def run_paginated_session(
                     read_stream,
                     write_stream,
                     read_timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+                    message_handler=on_paged_message,
                     client_info=types.Implementation(
                         name="synapse-python-interop",
-                        version="0.5.0",
+                        version="0.6.0",
                     ),
                     validate_tool_results=True,
                 ) as session:
@@ -583,6 +697,47 @@ async def run_paginated_session(
                         f"Paginated URIs expected ['app://badge.png', 'app://status'], got {combined_uris!r}"
                     )
 
+                    # Dynamic mutation invalidates prior generation cursor with -32602
+                    add_res = await session.call_tool("app.mutate_demo", {"action": "add_resource"})
+                    assert add_res.structured_content == {
+                        "action": "add_resource",
+                        "applied": True,
+                    }
+                    assert paged_res_list_changed == 1
+
+                    neg_state["name"] = "stale-cursor"
+                    stale_error: MCPError | None = None
+                    try:
+                        await session.list_resources(
+                            params=types.PaginatedRequestParams(cursor=page1.next_cursor)
+                        )
+                    except MCPError as exc:
+                        stale_error = exc
+                    finally:
+                        neg_state["name"] = None
+
+                    assert stale_error is not None, (
+                        "Negative control failed: stale cursor after mutation unexpectedly succeeded"
+                    )
+                    assert stale_error.code == INVALID_CURSOR_CODE, (
+                        f"Stale cursor expected JSON-RPC error code {INVALID_CURSOR_CODE}, "
+                        f"got {stale_error.code}"
+                    )
+                    stale_exchange = [
+                        entry
+                        for entry in transcript
+                        if entry.get("session") == "paginated"
+                        and entry.get("negativeControl") == "stale-cursor"
+                    ]
+                    assert len(stale_exchange) >= 2
+
+                    rem_res = await session.call_tool("app.mutate_demo", {"action": "remove_resource"})
+                    assert rem_res.structured_content == {
+                        "action": "remove_resource",
+                        "applied": True,
+                    }
+                    assert paged_res_list_changed == 2
+
                     pagination_summary = {
                         "pageSize": 1,
                         "page1Uris": [page1.resources[0].uri],
@@ -590,6 +745,7 @@ async def run_paginated_session(
                         "page2Uris": [page2.resources[0].uri],
                         "page2NextCursor": page2.next_cursor,
                         "combinedUris": combined_uris,
+                        "resourceListChangedCount": paged_res_list_changed,
                     }
 
                     # Negative control: invalid cursor MUST fail with JSON-RPC -32602
@@ -626,6 +782,9 @@ async def run_paginated_session(
                         "invalidCursorErrorCode": caught_error.code,
                         "invalidCursorMessage": sanitize_text(caught_error.message),
                         "invalidCursorExchange": neg_exchange,
+                        "staleCursorErrorCode": stale_error.code,
+                        "staleCursorMessage": sanitize_text(stale_error.message),
+                        "staleCursorExchange": stale_exchange,
                     }
 
     return pagination_summary, negative_controls

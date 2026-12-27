@@ -45,7 +45,10 @@ TEST_CASE("M1.resources.text_snapshot", "[M1][resources]") {
  CHECK_FALSE(s.register_resource({"app://status","Duplicate","",std::nullopt},handler));
  CHECK_FALSE(s.register_resource({"","Bad","",std::nullopt},handler));
  CHECK_FALSE(s.register_resource({"app://bad","Bad","",std::string{}},handler));
- REQUIRE(s.start()); CHECK_FALSE(s.register_resource({"app://late","Late","",std::nullopt},handler)); t.ready();
+ REQUIRE(s.start());
+ REQUIRE(s.register_resource({"app://late","Late","",std::nullopt},handler));
+ REQUIRE(s.unregister_resource("app://late"));
+ t.ready();
  auto list=t.request(1,"resources/list"); REQUIRE(list["result"]["resources"].size()==2);
  auto entries=list["result"]["resources"]; CHECK(entries[0]["uri"]=="app://plain"); CHECK_FALSE(entries[0].contains("mimeType"));
  CHECK(entries[1]["uri"]=="app://status"); CHECK(entries[1]["name"]=="Status"); CHECK(entries[1]["description"]=="A snapshot"); CHECK(entries[1]["mimeType"]=="text/plain");
@@ -59,6 +62,7 @@ TEST_CASE("M1.resources.text_snapshot", "[M1][resources]") {
  CHECK(t.request(20,"resources/subscribe",{{"uri","app://status"}})["error"]["code"]==-32601);
  for(mode=1;mode<=4;++mode) { auto err=t.request(10+mode,"resources/read",{{"uri","app://status"}}); CHECK(err["error"]["code"]==-32603); CHECK(err.dump().find("private")==std::string::npos); CHECK(err.dump().find("bad")==std::string::npos); }
  s.stop(); REQUIRE(s.wait());
+ CHECK_FALSE(s.register_resource({"app://after-stop","After","",std::nullopt},handler));
 }
 
 TEST_CASE("M1.resources.list_rejects_cursor", "[M1][resources]") {

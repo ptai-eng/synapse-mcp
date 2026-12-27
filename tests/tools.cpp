@@ -34,7 +34,11 @@ TEST_CASE("M1.tools.validation_and_results", "[M1][tools]") {
  REQUIRE(s.register_tool(desc,handler)); CHECK_FALSE(s.register_tool(desc,handler));
  auto bad=desc; bad.name="bad"; bad.inputSchema={{"type","array"}}; CHECK_FALSE(s.register_tool(bad,handler));
  bad.inputSchema={{"type","object"},{"required",7}}; CHECK_FALSE(s.register_tool(bad,handler));
- REQUIRE(s.start()); CHECK_FALSE(s.register_tool({"late","",{{"type","object"}}},handler)); ready(t);
+ REQUIRE(s.start());
+ // ADR-007: dynamic tool registration succeeds while running and fails once stopped.
+ REQUIRE(s.register_tool({"late","",{{"type","object"}}},handler));
+ REQUIRE(s.unregister_tool("late"));
+ ready(t);
  t.message(call(1,"tools/list")); auto list=t.next(); REQUIRE(list["result"]["tools"].size()==1); CHECK(list["result"]["tools"][0]["name"]=="echo");
  t.message(call(2,"tools/call",{{"name","echo"}})); CHECK(t.next()["result"]["content"][0]["text"]=="empty"); CHECK(worker!=std::this_thread::get_id());
  t.message(call(3,"tools/call",{{"name","echo"},{"arguments",{{"value","hello"}}}})); CHECK(t.next()["result"]["content"][0]["text"]=="hello");
@@ -45,6 +49,7 @@ TEST_CASE("M1.tools.validation_and_results", "[M1][tools]") {
  t.message(call(6,"tools/call",{{"name","echo"},{"arguments",{{"value","domain"}}}})); auto domain=t.next(); CHECK(domain["result"]["isError"]==true); CHECK(domain["result"]["content"][0]["text"]=="public error");
  t.message(call(7,"tools/call",{{"name","echo"},{"arguments",{{"value","throw"}}}})); auto err=t.next(); CHECK(err["error"]["code"]==-32603); CHECK(err.dump().find("secret exception")==std::string::npos);
  s.stop(); REQUIRE(s.wait());
+ CHECK_FALSE(s.register_tool({"after_stop","",{{"type","object"}}},handler));
 }
 
 TEST_CASE("M1.tools.schema_error_sanitized_pointers", "[M1][tools]") {
@@ -434,7 +439,7 @@ TEST_CASE("v040.tools.schema_catalog_error_cases", "[v040][tools][schema_catalog
   CHECK(res2.error().code == synapse::sdk_errc::invalid_schema);
  }
 
- // 5. Registering with catalog after start() fails with invalid_state.
+ // 5. Registering with catalog after start() succeeds while running (ADR-007), and fails after stop().
  REQUIRE(s.start());
  {
   synapse::schema_catalog valid_catalog{
@@ -443,8 +448,8 @@ TEST_CASE("v040.tools.schema_catalog_error_cases", "[v040][tools][schema_catalog
   auto late = s.register_tool(
    {"late_catalog_tool", "Late", {{"type", "object"}, {"properties", {{"x", {{"$ref", "https://example.invalid/late"}}}}}}},
    noop, valid_catalog);
-  REQUIRE_FALSE(late);
-  CHECK(late.error().code == synapse::sdk_errc::invalid_state);
+  REQUIRE(late.has_value());
+  REQUIRE(s.unregister_tool("late_catalog_tool").has_value());
  }
 
  // Verify only the original healthy tool is registered and works.
@@ -462,4 +467,14 @@ TEST_CASE("v040.tools.schema_catalog_error_cases", "[v040][tools][schema_catalog
 
  s.stop();
  REQUIRE(s.wait());
+ {
+  synapse::schema_catalog valid_catalog{
+   {"https://example.invalid/late", json{{"type", "string"}}}
+  };
+  auto after_stop = s.register_tool(
+   {"after_stop_catalog_tool", "AfterStop", {{"type", "object"}, {"properties", {{"x", {{"$ref", "https://example.invalid/late"}}}}}}},
+   noop, valid_catalog);
+  REQUIRE_FALSE(after_stop);
+  CHECK(after_stop.error().code == synapse::sdk_errc::invalid_state);
+ }
 }

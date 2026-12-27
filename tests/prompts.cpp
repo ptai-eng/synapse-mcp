@@ -75,7 +75,8 @@ TEST_CASE("M1.prompts.text_messages", "[M1][prompts]") {
     REQUIRE(server.register_prompt(descriptor, handler));
     CHECK_FALSE(server.register_prompt(descriptor, handler));
     REQUIRE(server.start());
-    CHECK_FALSE(server.register_prompt({"late", "", {}}, handler));
+    REQUIRE(server.register_prompt({"late", "", {}}, handler));
+    REQUIRE(server.unregister_prompt("late"));
     transport.ready();
     const auto list = transport.request(1, "prompts/list");
     REQUIRE(list.at("result").at("prompts").size() == 1);
@@ -105,6 +106,7 @@ TEST_CASE("M1.prompts.text_messages", "[M1][prompts]") {
     CHECK(filtered >= 3);
     CHECK_FALSE(wrong_thread);
     server.stop(); REQUIRE(server.wait());
+    CHECK_FALSE(server.register_prompt({"after_stop", "", {}}, handler));
 }
 
 TEST_CASE("M1.prompts.list_rejects_cursor", "[M1][prompts]") {

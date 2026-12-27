@@ -28,11 +28,12 @@ inline synapse::icon native_status_icon() {
 inline synapse::server_info native_status_server_info() {
     return synapse::server_info{
         .name = "native-status",
-        .version = "0.5.0",
+        .version = "0.6.0",
         .title = std::string("Synapse Native Status Server"),
         .description = std::string(
             "Reference native C++23 MCP server exposing live application status, "
-            "metrics templates, binary badge, and completions"),
+            "metrics templates, binary badge, completions, progress, logging, "
+            "resource subscriptions, and dynamic capability mutations"),
         .websiteUrl = std::string("https://github.com/ptai-eng/synapse-mcp"),
         .icons = {native_status_icon()}
     };
@@ -43,8 +44,16 @@ inline synapse::server_options native_status_server_options(
     synapse::server_options options;
     options.instructions =
         "Use app.status to inspect counters, app://metrics/{section} for runtime slices, "
-        "and completion/complete for valid sections or styles.";
+        "completion/complete for valid sections or styles, app.progress_demo for progress/logging, "
+        "and app.mutate_demo for dynamic capability updates.";
     options.list_page_size = list_page_size;
+    options.enable_tools_list_changed = true;
+    options.enable_resources_list_changed = true;
+    options.enable_prompts_list_changed = true;
+    options.enable_resource_subscriptions = true;
+    options.enable_logging = true;
+    options.default_log_level = synapse::log_level::info;
+    options.max_resource_subscriptions = 256;
     return options;
 }
 
@@ -113,12 +122,172 @@ register_native_status(synapse::server& server, native_status_state& state) {
     };
     auto tool = server.register_tool(
         std::move(status_tool),
-        [&state](const nlohmann::json&, const synapse::request_context&)
+        [&server, &state](const nlohmann::json&, const synapse::request_context&)
             -> std::expected<synapse::tool_result, synapse::handler_error> {
             state.record_operation();
+            (void)server.notify_resource_updated("app://status");
             return synapse::tool_result::from_structured(state.snapshot());
         });
     if (!tool) return std::unexpected(tool.error());
+
+    synapse::tool progress_tool{
+        .name = "app.progress_demo",
+        .description = "Emit deterministic progress notifications and RFC 5424 diagnostic logs",
+        .inputSchema = {
+            {"type", "object"},
+            {"properties", {
+                {"steps", {{"type", "integer"}, {"minimum", 1}, {"maximum", 10}}},
+                {"logger", {{"type", "string"}, {"minLength", 1}}}
+            }},
+            {"additionalProperties", false}
+        },
+        .title = std::string("Progress and Log Demo"),
+        .outputSchema = nlohmann::json{
+            {"type", "object"},
+            {"properties", {
+                {"steps", {{"type", "integer"}, {"minimum", 1}}},
+                {"progress_emitted", {{"type", "integer"}, {"minimum", 0}}},
+                {"logs_emitted", {{"type", "integer"}, {"minimum", 0}}}
+            }},
+            {"required", {"steps", "progress_emitted", "logs_emitted"}},
+            {"additionalProperties", false}
+        },
+        .annotations = synapse::tool_annotations{
+            .title = std::string("Emit Progress and Logs"),
+            .readOnlyHint = true,
+            .destructiveHint = false,
+            .idempotentHint = true,
+            .openWorldHint = false
+        }
+    };
+    auto progress_reg = server.register_tool(
+        std::move(progress_tool),
+        [](const nlohmann::json& args, const synapse::request_context& ctx)
+            -> std::expected<synapse::tool_result, synapse::handler_error> {
+            const int steps = args.contains("steps") ? args.at("steps").get<int>() : 3;
+            const std::string logger =
+                args.contains("logger") ? args.at("logger").get<std::string>() : "native-status";
+            int progress_emitted = 0;
+            for (int i = 1; i <= steps; ++i) {
+                if (ctx.report_progress(
+                        static_cast<double>(i),
+                        static_cast<double>(steps),
+                        "step " + std::to_string(i) + "/" + std::to_string(steps))) {
+                    ++progress_emitted;
+                }
+            }
+            int logs_emitted = 0;
+            if (ctx.log(synapse::log_level::debug, logger,
+                        nlohmann::json{{"event", "progress_demo_debug"}, {"steps", steps}})) {
+                ++logs_emitted;
+            }
+            if (ctx.log(synapse::log_level::warning, logger,
+                        nlohmann::json{{"event", "progress_demo_warning"}, {"steps", steps}})) {
+                ++logs_emitted;
+            }
+            return synapse::tool_result::from_structured(nlohmann::json{
+                {"steps", steps},
+                {"progress_emitted", progress_emitted},
+                {"logs_emitted", logs_emitted}
+            });
+        });
+    if (!progress_reg) return std::unexpected(progress_reg.error());
+
+    synapse::tool mutate_tool{
+        .name = "app.mutate_demo",
+        .description = "Apply deterministic dynamic registry mutations or resource update notifications",
+        .inputSchema = {
+            {"type", "object"},
+            {"properties", {
+                {"action", {
+                    {"type", "string"},
+                    {"enum", {
+                        "add_tool",
+                        "remove_tool",
+                        "add_resource",
+                        "remove_resource",
+                        "notify_status"
+                    }}
+                }}
+            }},
+            {"required", {"action"}},
+            {"additionalProperties", false}
+        },
+        .title = std::string("Dynamic Capability Mutation Demo"),
+        .outputSchema = nlohmann::json{
+            {"type", "object"},
+            {"properties", {
+                {"action", {{"type", "string"}}},
+                {"applied", {{"type", "boolean"}}}
+            }},
+            {"required", {"action", "applied"}},
+            {"additionalProperties", false}
+        },
+        .annotations = synapse::tool_annotations{
+            .title = std::string("Mutate Dynamic Surface"),
+            .readOnlyHint = false,
+            .destructiveHint = false,
+            .idempotentHint = false,
+            .openWorldHint = false
+        }
+    };
+    auto mutate_reg = server.register_tool(
+        std::move(mutate_tool),
+        [&server](const nlohmann::json& args, const synapse::request_context&)
+            -> std::expected<synapse::tool_result, synapse::handler_error> {
+            const auto& action = args.at("action").get_ref<const std::string&>();
+            bool applied = false;
+            if (action == "add_tool") {
+                synapse::tool dyn{
+                    .name = "app.dynamic_ping",
+                    .description = "Dynamically registered ping tool",
+                    .inputSchema = {{"type", "object"}, {"additionalProperties", false}},
+                    .title = std::string("Dynamic Ping"),
+                    .outputSchema = nlohmann::json{
+                        {"type", "object"},
+                        {"properties", {
+                            {"dynamic", {{"type", "boolean"}}},
+                            {"ok", {{"type", "boolean"}}}
+                        }},
+                        {"required", {"dynamic", "ok"}},
+                        {"additionalProperties", false}
+                    }
+                };
+                applied = server.register_tool(
+                    std::move(dyn),
+                    [](const nlohmann::json&, const synapse::request_context&)
+                        -> std::expected<synapse::tool_result, synapse::handler_error> {
+                        return synapse::tool_result::from_structured(
+                            nlohmann::json{{"dynamic", true}, {"ok", true}});
+                    }).has_value();
+            } else if (action == "remove_tool") {
+                applied = server.unregister_tool("app.dynamic_ping").has_value();
+            } else if (action == "add_resource") {
+                synapse::resource dyn_res{
+                    .uri = "app://dynamic",
+                    .name = "Dynamic resource",
+                    .description = "Dynamically registered resource",
+                    .mimeType = std::string("application/json"),
+                    .title = std::string("Dynamic Resource")
+                };
+                applied = server.register_resource(
+                    std::move(dyn_res),
+                    [](const synapse::request_context&)
+                        -> std::expected<synapse::resource_result, synapse::handler_error> {
+                        return synapse::resource_result::from_text(
+                            nlohmann::json{{"dynamic", true}}.dump());
+                    }).has_value();
+            } else if (action == "remove_resource") {
+                applied = server.unregister_resource("app://dynamic").has_value();
+            } else if (action == "notify_status") {
+                applied = server.notify_resource_updated("app://status");
+            }
+            return synapse::tool_result::from_structured(nlohmann::json{
+                {"action", action},
+                {"applied", applied}
+            });
+        });
+    if (!mutate_reg) return std::unexpected(mutate_reg.error());
 
     synapse::resource status_resource{
         .uri = "app://status",

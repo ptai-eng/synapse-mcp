@@ -624,10 +624,10 @@ jobs:
             -DSYNAPSE_MCP_BUILD_INTEROP_TESTS=OFF -DSYNAPSE_MCP_BUILD_FUZZERS=ON \
             2>&1 | tee build/ci/evidence/configure-fuzz.log
           cmake --build build/ci-fuzz \
-            --target synapse_fuzz_stdio_framing synapse_fuzz_message_decoder synapse_fuzz_uri_validator synapse_fuzz_uri_template synapse_fuzz_cursor_codec \
+            --target synapse_fuzz_stdio_framing synapse_fuzz_message_decoder synapse_fuzz_uri_validator synapse_fuzz_uri_template synapse_fuzz_cursor_codec synapse_fuzz_notification_codec \
             --parallel 2 2>&1 | tee build/ci/evidence/build-fuzz.log
 
-          for target in stdio_framing message_decoder uri_validator uri_template cursor_codec; do
+          for target in stdio_framing message_decoder uri_validator uri_template cursor_codec notification_codec; do
             bin="build/ci-fuzz/tests/fuzz/synapse_fuzz_${target}"
             corpus="tests/fuzz/corpus/${target}"
             work_corpus="build/ci-fuzz/work-corpus/${target}"
@@ -675,6 +675,7 @@ jobs:
               "tests/fuzz/fuzz_uri_validator.cpp",
               "tests/fuzz/fuzz_uri_template.cpp",
               "tests/fuzz/fuzz_cursor_codec.cpp",
+              "tests/fuzz/fuzz_notification_codec.cpp",
           }
           missing = sorted(required - seen)
           if missing:

@@ -155,12 +155,17 @@ TEST_CASE("M1.ownership.frozen_and_invalid_options", "[M1][ownership]") {
     CHECK_FALSE(s.register_resource(descriptor(), handler()));
     REQUIRE(s.start());
     CHECK_FALSE(s.start());
-    CHECK_FALSE(s.register_resource({"app://new", "New", "", {}}, handler()));
+    // ADR-007: dynamic registration succeeds while running and fails once stopped.
+    REQUIRE(s.register_resource({"app://new", "New", "", {}}, handler()));
     t.ready();
     t.message({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "resources/list"}});
-    CHECK(t.next().at("result").at("resources").size() == 1);
+    CHECK(t.next().at("result").at("resources").size() == 2);
+    REQUIRE(s.unregister_resource("app://new"));
     s.stop(); REQUIRE(s.wait());
-    for (int kind = 0; kind < 5; ++kind) {
+    const auto after_stop = s.register_resource({"app://after-stop", "After", "", {}}, handler());
+    REQUIRE_FALSE(after_stop.has_value());
+    CHECK(after_stop.error().code == synapse::sdk_errc::invalid_state);
+    for (int kind = 0; kind < 7; ++kind) {
         counting_transport invalid;
         synapse::server_options options;
         if (kind == 0) options.max_pending_requests = 0;
@@ -168,6 +173,8 @@ TEST_CASE("M1.ownership.frozen_and_invalid_options", "[M1][ownership]") {
         if (kind == 2) options.tool_requests_per_second = 0;
         if (kind == 3) options.tool_requests_per_second = std::numeric_limits<double>::infinity();
         if (kind == 4) options.now = {};
+        if (kind == 5) options.max_resource_subscriptions = 0;
+        if (kind == 6) options.default_log_level = static_cast<synapse::log_level>(99);
         synapse::server bad(invalid, {}, options);
         CHECK_FALSE(bad.start()); CHECK(invalid.starts == 0);
         CHECK_FALSE(bad.register_resource(descriptor(), handler()));

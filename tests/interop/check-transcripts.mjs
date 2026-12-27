@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Strict transcript and evidence validator for Synapse MCP v0.5.0 multi-host interop.
+// Strict transcript and evidence validator for Synapse MCP v0.6.0 multi-host interop.
 // Supports --check-python <path>, --check-inspector <path>, and --self-test.
 
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 
 const EXPECTED_REVISION = '2025-11-25';
 const EXPECTED_SERVER_NAME = 'native-status';
-const EXPECTED_SERVER_VERSION = '0.5.0';
+const EXPECTED_SERVER_VERSION = '0.6.0';
 const EXPECTED_INSPECTOR_VERSION = '2.12.0';
 const EXPECTED_COUNTER_SCOPE = 'app.status tool invocations';
 const EXPECTED_PNG_SIZE = 68;
@@ -69,6 +69,7 @@ function pairExchanges(transcript) {
   const pending = new Map();
   const exchanges = [];
   const notifications = [];
+  const serverNotifications = [];
   const unmatchedErrors = [];
 
   for (let i = 0; i < transcript.length; ++i) {
@@ -95,6 +96,8 @@ function pairExchanges(transcript) {
       } else {
         notifications.push({ scope, index: i, entry, message: msg });
       }
+    } else if (entry.direction === 'server' && msg.id === undefined && typeof msg.method === 'string') {
+      serverNotifications.push({ scope, index: i, entry, message: msg });
     } else if (entry.direction === 'server' && msg.id !== undefined) {
       const key = `${scope}::${String(msg.id)}`;
       const req = pending.get(key);
@@ -114,7 +117,7 @@ function pairExchanges(transcript) {
     }
   }
 
-  return { exchanges, notifications, unmatchedErrors };
+  return { exchanges, notifications, serverNotifications, unmatchedErrors };
 }
 
 function validatePngDataUri(uri, label) {
@@ -204,12 +207,28 @@ function validateInitializeExchange(ex, notifications, scopeLabel, { requireInsp
     typeof result.instructions === 'string' && result.instructions.trim().length > 0,
     `${scopeLabel}: initialize.instructions must be non-empty`,
   );
-  for (const cap of ['tools', 'resources', 'prompts', 'completions']) {
+  for (const cap of ['tools', 'resources', 'prompts', 'completions', 'logging']) {
     check(
       result.capabilities?.[cap] && typeof result.capabilities[cap] === 'object',
       `${scopeLabel}: initialize missing capabilities.${cap}`,
     );
   }
+  check(
+    result.capabilities.tools.listChanged === true,
+    `${scopeLabel}: capabilities.tools.listChanged must be true`,
+  );
+  check(
+    result.capabilities.resources.listChanged === true,
+    `${scopeLabel}: capabilities.resources.listChanged must be true`,
+  );
+  check(
+    result.capabilities.resources.subscribe === true,
+    `${scopeLabel}: capabilities.resources.subscribe must be true`,
+  );
+  check(
+    result.capabilities.prompts.listChanged === true,
+    `${scopeLabel}: capabilities.prompts.listChanged must be true`,
+  );
 
   const initializedNotif = notifications.find(
     (n) =>
@@ -447,24 +466,33 @@ export function validatePythonEvidence(doc) {
   );
   check(/python/i.test(doc.lineageNote), 'Python lineageNote must identify independent Python implementation');
 
-  const { exchanges, notifications, unmatchedErrors } = pairExchanges(doc.transcript);
+  const { exchanges, notifications, serverNotifications, unmatchedErrors } = pairExchanges(doc.transcript);
   check(unmatchedErrors.length === 0, `Found ${unmatchedErrors.length} unmatched JSON-RPC error(s)`);
 
-  // Verify zero unexpected errors; only allow the explicitly expected invalid-cursor -32602 negative control.
+  // Verify zero unexpected errors; only allow explicitly expected -32602 cursor negative controls.
   let verifiedInvalidCursorEx = null;
+  let verifiedStaleCursorEx = null;
   for (const ex of exchanges) {
     if (ex.response.error !== undefined) {
-      const isExpectedNegControl =
+      const isInvalidCursorNeg =
         ex.request.method === 'resources/list' &&
         ex.request.params?.cursor === INVALID_CURSOR_VALUE &&
         ex.response.error.code === INVALID_CURSOR_CODE &&
         ex.requestEntry.negativeControl === 'invalid-cursor' &&
         ex.responseEntry.negativeControl === 'invalid-cursor';
+      const isStaleCursorNeg =
+        ex.request.method === 'resources/list' &&
+        typeof ex.request.params?.cursor === 'string' &&
+        ex.request.params.cursor.length === 32 &&
+        ex.response.error.code === INVALID_CURSOR_CODE &&
+        ex.requestEntry.negativeControl === 'stale-cursor' &&
+        ex.responseEntry.negativeControl === 'stale-cursor';
       check(
-        isExpectedNegControl,
+        isInvalidCursorNeg || isStaleCursorNeg,
         `Unexpected JSON-RPC error code ${ex.response.error.code} on ${ex.request.method}`,
       );
-      verifiedInvalidCursorEx = ex;
+      if (isInvalidCursorNeg) verifiedInvalidCursorEx = ex;
+      if (isStaleCursorNeg) verifiedStaleCursorEx = ex;
     }
   }
 
@@ -476,8 +504,150 @@ export function validatePythonEvidence(doc) {
   );
   validateInitializeExchange(paginatedInit, notifications, 'python/paginated');
 
-  // Common v0.5.0 wire checks
+  // Common v0.6.0 wire checks
   validateCommonCoreWireSurface(exchanges, { requireExactOpsOnReads: true });
+
+  // v0.6.0 server-to-client notifications & session-control wire checks (main session)
+  const mainServerNotifs = serverNotifications.filter((n) => n.scope === 'session:main');
+
+  // 1. logging/setLevel -> strict {} + notifications/message threshold enforcement
+  const setLevelEx = exchanges.find(
+    (ex) =>
+      ex.scope === 'session:main' &&
+      ex.request.method === 'logging/setLevel' &&
+      ex.request.params?.level === 'warning' &&
+      !ex.response.error,
+  );
+  check(setLevelEx, 'Missing wire logging/setLevel warning exchange');
+  check(
+    setLevelEx.response.result &&
+      typeof setLevelEx.response.result === 'object' &&
+      !Array.isArray(setLevelEx.response.result) &&
+      Object.keys(setLevelEx.response.result).length === 0,
+    'logging/setLevel must return strict empty object {}',
+  );
+
+  // 2. notifications/progress on app.progress_demo ordered strictly before response
+  const progressCall = exchanges.find(
+    (ex) =>
+      ex.scope === 'session:main' &&
+      ex.request.method === 'tools/call' &&
+      ex.request.params?.name === 'app.progress_demo' &&
+      !ex.response.error,
+  );
+  check(progressCall, 'Missing wire tools/call app.progress_demo exchange');
+  const progressToken = progressCall.request.params?._meta?.progressToken;
+  check(progressToken !== undefined, 'tools/call app.progress_demo missing _meta.progressToken');
+  const progressNotifs = mainServerNotifs.filter(
+    (n) =>
+      n.message.method === 'notifications/progress' &&
+      n.index > progressCall.requestIndex &&
+      n.index < progressCall.responseIndex,
+  );
+  check(
+    progressNotifs.length >= 3,
+    `Expected >= 3 notifications/progress before app.progress_demo response, got ${progressNotifs.length}`,
+  );
+  for (let i = 0; i < 3; ++i) {
+    const p = progressNotifs[i].message.params;
+    check(p?.progressToken === progressToken, 'notifications/progress token mismatch');
+    check(p?.progress === i + 1, `notifications/progress[${i}].progress expected ${i + 1}`);
+    check(p?.total === 3, `notifications/progress[${i}].total expected 3`);
+    check(typeof p?.message === 'string' && p.message.length > 0, 'notifications/progress missing message');
+  }
+
+  // 3. notifications/message received for warning, zero debug messages after setLevel("warning")
+  const logNotifsAfterSet = mainServerNotifs.filter(
+    (n) => n.message.method === 'notifications/message' && n.index > setLevelEx.responseIndex,
+  );
+  check(
+    logNotifsAfterSet.some(
+      (n) =>
+        n.message.params?.level === 'warning' &&
+        n.message.params?.logger === 'python-interop' &&
+        n.message.params?.data?.event === 'progress_demo_warning',
+    ),
+    'Missing expected warning notifications/message for python-interop',
+  );
+  check(
+    !logNotifsAfterSet.some((n) => n.message.params?.level === 'debug'),
+    'Unexpected debug notifications/message emitted after logging/setLevel warning',
+  );
+
+  // 4. resources/subscribe -> notifications/resources/updated (ordered after subscribe {}) -> resources/unsubscribe
+  const subscribeEx = exchanges.find(
+    (ex) =>
+      ex.scope === 'session:main' &&
+      ex.request.method === 'resources/subscribe' &&
+      ex.request.params?.uri === 'app://status' &&
+      !ex.response.error,
+  );
+  check(subscribeEx, 'Missing wire resources/subscribe app://status exchange');
+  check(
+    subscribeEx.response.result && Object.keys(subscribeEx.response.result).length === 0,
+    'resources/subscribe must return strict empty object {}',
+  );
+  const unsubscribeEx = exchanges.find(
+    (ex) =>
+      ex.scope === 'session:main' &&
+      ex.request.method === 'resources/unsubscribe' &&
+      ex.request.params?.uri === 'app://status' &&
+      !ex.response.error,
+  );
+  check(unsubscribeEx, 'Missing wire resources/unsubscribe app://status exchange');
+  check(
+    unsubscribeEx.response.result && Object.keys(unsubscribeEx.response.result).length === 0,
+    'resources/unsubscribe must return strict empty object {}',
+  );
+  const resourceUpdatedNotifs = mainServerNotifs.filter(
+    (n) => n.message.method === 'notifications/resources/updated',
+  );
+  check(
+    resourceUpdatedNotifs.some(
+      (n) =>
+        n.message.params?.uri === 'app://status' &&
+        n.index > subscribeEx.responseIndex &&
+        n.index < unsubscribeEx.requestIndex,
+    ),
+    'Missing notifications/resources/updated for app://status between subscribe response and unsubscribe',
+  );
+  check(
+    !resourceUpdatedNotifs.some((n) => n.index < subscribeEx.responseIndex),
+    'notifications/resources/updated arrived before resources/subscribe response',
+  );
+  check(
+    !resourceUpdatedNotifs.some((n) => n.index > unsubscribeEx.responseIndex),
+    'notifications/resources/updated arrived after resources/unsubscribe response',
+  );
+
+  // 5. Dynamic tool mutation & notifications/tools/list_changed + app.dynamic_ping call
+  const toolListChanged = mainServerNotifs.filter(
+    (n) => n.message.method === 'notifications/tools/list_changed',
+  );
+  check(
+    toolListChanged.length >= 2,
+    `Expected >= 2 notifications/tools/list_changed (add + remove), got ${toolListChanged.length}`,
+  );
+  for (const n of toolListChanged) {
+    check(
+      n.message.params === undefined ||
+        (typeof n.message.params === 'object' && Object.keys(n.message.params).length === 0),
+      'notifications/tools/list_changed params must be omitted or {}',
+    );
+  }
+  const dynPingCall = exchanges.find(
+    (ex) =>
+      ex.scope === 'session:main' &&
+      ex.request.method === 'tools/call' &&
+      ex.request.params?.name === 'app.dynamic_ping' &&
+      !ex.response.error,
+  );
+  check(dynPingCall, 'Missing wire tools/call app.dynamic_ping exchange after dynamic registration');
+  assert.deepEqual(
+    dynPingCall.response.result?.structuredContent,
+    { dynamic: true, ok: true },
+    'app.dynamic_ping structuredContent mismatch',
+  );
 
   // completion/complete checks
   const compResource = exchanges.find(
@@ -559,6 +729,24 @@ export function validatePythonEvidence(doc) {
     'Paginated resources/list combined URIs must equal ["app://badge.png", "app://status"]',
   );
 
+  // Paginated session: dynamic resource list_changed + stale-cursor -32602 negative control
+  const pagedServerNotifs = serverNotifications.filter((n) => n.scope === 'session:paginated');
+  const pagedResListChanged = pagedServerNotifs.filter(
+    (n) => n.message.method === 'notifications/resources/list_changed',
+  );
+  check(
+    pagedResListChanged.length >= 2,
+    `Expected >= 2 notifications/resources/list_changed in paginated session, got ${pagedResListChanged.length}`,
+  );
+  check(
+    doc.negativeControls?.staleCursorErrorCode === INVALID_CURSOR_CODE,
+    `negativeControls.staleCursorErrorCode must be ${INVALID_CURSOR_CODE}`,
+  );
+  check(
+    verifiedStaleCursorEx !== null,
+    'Missing wire -32602 stale-cursor negative control exchange in transcript',
+  );
+
   // Negative control: invalid cursor MUST return -32602
   check(
     doc.negativeControls?.invalidCursorErrorCode === INVALID_CURSOR_CODE,
@@ -632,6 +820,21 @@ export function validateInspectorEvidence(doc) {
   }
 
   validateCommonCoreWireSurface(exchanges, { requireExactOpsOnReads: false });
+
+  const setLevelEx = exchanges.find(
+    (ex) =>
+      ex.request.method === 'logging/setLevel' &&
+      ex.request.params?.level === 'warning' &&
+      !ex.response.error,
+  );
+  check(setLevelEx, 'Inspector transcript missing wire logging/setLevel warning exchange');
+  check(
+    setLevelEx.response.result &&
+      typeof setLevelEx.response.result === 'object' &&
+      !Array.isArray(setLevelEx.response.result) &&
+      Object.keys(setLevelEx.response.result).length === 0,
+    'Inspector logging/setLevel must return strict empty object {}',
+  );
 }
 
 // --- Synthetic fixtures & self-test ---
@@ -656,9 +859,10 @@ function buildInitializeResult() {
     },
     instructions: 'Inspect server health via app.status, app://status, and explain_status.',
     capabilities: {
-      tools: {},
-      resources: {},
-      prompts: {},
+      tools: { listChanged: true },
+      resources: { subscribe: true, listChanged: true },
+      prompts: { listChanged: true },
+      logging: {},
       completions: {},
     },
   };
@@ -781,7 +985,7 @@ function buildSyntheticPythonEvidence() {
     {
       protocolVersion: EXPECTED_REVISION,
       capabilities: {},
-      clientInfo: { name: 'synapse-python-interop', version: '0.5.0' },
+      clientInfo: { name: 'synapse-python-interop', version: '0.6.0' },
     },
     initResult,
   );
@@ -791,7 +995,138 @@ function buildSyntheticPythonEvidence() {
     message: { jsonrpc: '2.0', method: 'notifications/initialized' },
   });
   pushPair('main', 1, 'tools/list', undefined, payloads.toolsList);
-  pushPair('main', 2, 'tools/call', { name: 'app.status', arguments: {} }, payloads.toolCall);
+  pushPair('main', 20, 'resources/subscribe', { uri: 'app://status' }, {});
+  transcript.push({
+    session: 'main',
+    direction: 'client',
+    message: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'app.status', arguments: {} } },
+  });
+  transcript.push({
+    session: 'main',
+    direction: 'server',
+    message: { jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri: 'app://status' } },
+  });
+  transcript.push({
+    session: 'main',
+    direction: 'server',
+    message: { jsonrpc: '2.0', id: 2, result: payloads.toolCall },
+  });
+  pushPair('main', 21, 'resources/unsubscribe', { uri: 'app://status' }, {});
+  pushPair('main', 22, 'logging/setLevel', { level: 'warning' }, {});
+  transcript.push({
+    session: 'main',
+    direction: 'client',
+    message: {
+      jsonrpc: '2.0',
+      id: 23,
+      method: 'tools/call',
+      params: {
+        name: 'app.progress_demo',
+        arguments: { steps: 3, logger: 'python-interop' },
+        _meta: { progressToken: 'py-tok-1' },
+      },
+    },
+  });
+  for (let step = 1; step <= 3; ++step) {
+    transcript.push({
+      session: 'main',
+      direction: 'server',
+      message: {
+        jsonrpc: '2.0',
+        method: 'notifications/progress',
+        params: { progressToken: 'py-tok-1', progress: step, total: 3, message: `step ${step}/3` },
+      },
+    });
+  }
+  transcript.push({
+    session: 'main',
+    direction: 'server',
+    message: {
+      jsonrpc: '2.0',
+      method: 'notifications/message',
+      params: {
+        level: 'warning',
+        logger: 'python-interop',
+        data: { event: 'progress_demo_warning', steps: 3 },
+      },
+    },
+  });
+  transcript.push({
+    session: 'main',
+    direction: 'server',
+    message: {
+      jsonrpc: '2.0',
+      id: 23,
+      result: {
+        content: [{ type: 'text', text: '{"logs_emitted":1,"progress_emitted":3,"steps":3}' }],
+        structuredContent: { steps: 3, progress_emitted: 3, logs_emitted: 1 },
+      },
+    },
+  });
+  transcript.push({
+    session: 'main',
+    direction: 'client',
+    message: {
+      jsonrpc: '2.0',
+      id: 24,
+      method: 'tools/call',
+      params: { name: 'app.mutate_demo', arguments: { action: 'add_tool' } },
+    },
+  });
+  transcript.push({
+    session: 'main',
+    direction: 'server',
+    message: { jsonrpc: '2.0', method: 'notifications/tools/list_changed' },
+  });
+  transcript.push({
+    session: 'main',
+    direction: 'server',
+    message: {
+      jsonrpc: '2.0',
+      id: 24,
+      result: {
+        content: [{ type: 'text', text: '{"action":"add_tool","applied":true}' }],
+        structuredContent: { action: 'add_tool', applied: true },
+      },
+    },
+  });
+  pushPair(
+    'main',
+    25,
+    'tools/call',
+    { name: 'app.dynamic_ping', arguments: {} },
+    {
+      content: [{ type: 'text', text: '{"dynamic":true,"ok":true}' }],
+      structuredContent: { dynamic: true, ok: true },
+    },
+  );
+  transcript.push({
+    session: 'main',
+    direction: 'client',
+    message: {
+      jsonrpc: '2.0',
+      id: 26,
+      method: 'tools/call',
+      params: { name: 'app.mutate_demo', arguments: { action: 'remove_tool' } },
+    },
+  });
+  transcript.push({
+    session: 'main',
+    direction: 'server',
+    message: { jsonrpc: '2.0', method: 'notifications/tools/list_changed' },
+  });
+  transcript.push({
+    session: 'main',
+    direction: 'server',
+    message: {
+      jsonrpc: '2.0',
+      id: 26,
+      result: {
+        content: [{ type: 'text', text: '{"action":"remove_tool","applied":true}' }],
+        structuredContent: { action: 'remove_tool', applied: true },
+      },
+    },
+  });
   pushPair('main', 3, 'resources/list', undefined, payloads.resourcesList);
   pushPair('main', 4, 'resources/templates/list', undefined, payloads.templatesList);
   pushPair('main', 5, 'resources/read', { uri: 'app://status' }, payloads.readStatus);
@@ -836,7 +1171,7 @@ function buildSyntheticPythonEvidence() {
     {
       protocolVersion: EXPECTED_REVISION,
       capabilities: {},
-      clientInfo: { name: 'synapse-python-interop', version: '0.5.0' },
+      clientInfo: { name: 'synapse-python-interop', version: '0.6.0' },
     },
     initResult,
   );
@@ -852,6 +1187,86 @@ function buildSyntheticPythonEvidence() {
   pushPair('paginated', 2, 'resources/list', { cursor: VALID_CURSOR }, {
     resources: [payloads.resourcesList.resources[1]],
   });
+  transcript.push(
+    {
+      session: 'paginated',
+      direction: 'client',
+      message: {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: { name: 'app.mutate_demo', arguments: { action: 'add_resource' } },
+      },
+    },
+    {
+      session: 'paginated',
+      direction: 'server',
+      message: { jsonrpc: '2.0', method: 'notifications/resources/list_changed' },
+    },
+    {
+      session: 'paginated',
+      direction: 'server',
+      message: {
+        jsonrpc: '2.0',
+        id: 10,
+        result: {
+          content: [{ type: 'text', text: '{"action":"add_resource","applied":true}' }],
+          structuredContent: { action: 'add_resource', applied: true },
+        },
+      },
+    },
+  );
+  const staleReq = {
+    session: 'paginated',
+    direction: 'client',
+    negativeControl: 'stale-cursor',
+    message: {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'resources/list',
+      params: { cursor: VALID_CURSOR },
+    },
+  };
+  const staleResp = {
+    session: 'paginated',
+    direction: 'server',
+    negativeControl: 'stale-cursor',
+    message: {
+      jsonrpc: '2.0',
+      id: 11,
+      error: { code: INVALID_CURSOR_CODE, message: 'Invalid pagination cursor' },
+    },
+  };
+  transcript.push(staleReq, staleResp);
+  transcript.push(
+    {
+      session: 'paginated',
+      direction: 'client',
+      message: {
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'tools/call',
+        params: { name: 'app.mutate_demo', arguments: { action: 'remove_resource' } },
+      },
+    },
+    {
+      session: 'paginated',
+      direction: 'server',
+      message: { jsonrpc: '2.0', method: 'notifications/resources/list_changed' },
+    },
+    {
+      session: 'paginated',
+      direction: 'server',
+      message: {
+        jsonrpc: '2.0',
+        id: 12,
+        result: {
+          content: [{ type: 'text', text: '{"action":"remove_resource","applied":true}' }],
+          structuredContent: { action: 'remove_resource', applied: true },
+        },
+      },
+    },
+  );
 
   const negReq = {
     session: 'paginated',
@@ -901,6 +1316,9 @@ function buildSyntheticPythonEvidence() {
       invalidCursorErrorCode: INVALID_CURSOR_CODE,
       invalidCursorMessage: 'Invalid cursor',
       invalidCursorExchange: [negReq, negResp],
+      staleCursorErrorCode: INVALID_CURSOR_CODE,
+      staleCursorMessage: 'Invalid pagination cursor',
+      staleCursorExchange: [staleReq, staleResp],
     },
     transcript,
   };
@@ -965,6 +1383,13 @@ function buildSyntheticInspectorEvidence() {
       params: { name: 'explain_status', arguments: { style: 'detailed' } },
       output: payloads.promptDetailed,
       wireMethod: 'prompts/get',
+    },
+    {
+      label: 'logging/setLevel warning',
+      method: 'logging/setLevel',
+      params: { level: 'warning' },
+      output: {},
+      wireMethod: 'logging/setLevel',
     },
   ];
 
@@ -1270,6 +1695,103 @@ function runSelfTest() {
         );
       },
       expectPattern: /-32603|Unexpected JSON-RPC error/i,
+    },
+    {
+      name: 'missing notifications/progress (python)',
+      target: 'python',
+      mutate: (doc) => {
+        doc.transcript = doc.transcript.filter(
+          (e) => e.message?.method !== 'notifications/progress',
+        );
+      },
+      expectPattern: /notifications\/progress/i,
+    },
+    {
+      name: 'debug log emitted after setLevel warning (python)',
+      target: 'python',
+      mutate: (doc) => {
+        const idx = doc.transcript.findIndex(
+          (e) => e.session === 'main' && e.message?.method === 'notifications/message',
+        );
+        doc.transcript.splice(idx, 0, {
+          session: 'main',
+          direction: 'server',
+          message: {
+            jsonrpc: '2.0',
+            method: 'notifications/message',
+            params: { level: 'debug', logger: 'python-interop', data: { event: 'leaked' } },
+          },
+        });
+      },
+      expectPattern: /Unexpected debug notifications\/message/i,
+    },
+    {
+      name: 'missing notifications/resources/updated (python)',
+      target: 'python',
+      mutate: (doc) => {
+        doc.transcript = doc.transcript.filter(
+          (e) => e.message?.method !== 'notifications/resources/updated',
+        );
+      },
+      expectPattern: /notifications\/resources\/updated/i,
+    },
+    {
+      name: 'notifications/resources/updated before subscribe response (python)',
+      target: 'python',
+      mutate: (doc) => {
+        const subIdx = doc.transcript.findIndex(
+          (e) => e.session === 'main' && e.message?.method === 'resources/subscribe',
+        );
+        doc.transcript.splice(subIdx, 0, {
+          session: 'main',
+          direction: 'server',
+          message: {
+            jsonrpc: '2.0',
+            method: 'notifications/resources/updated',
+            params: { uri: 'app://status' },
+          },
+        });
+      },
+      expectPattern: /arrived before resources\/subscribe response/i,
+    },
+    {
+      name: 'missing notifications/tools/list_changed (python)',
+      target: 'python',
+      mutate: (doc) => {
+        doc.transcript = doc.transcript.filter(
+          (e) => e.message?.method !== 'notifications/tools/list_changed',
+        );
+      },
+      expectPattern: /notifications\/tools\/list_changed/i,
+    },
+    {
+      name: 'missing stale-cursor -32602 control (python)',
+      target: 'python',
+      mutate: (doc) => {
+        doc.transcript = doc.transcript.filter((e) => e.negativeControl !== 'stale-cursor');
+      },
+      expectPattern: /stale-cursor/i,
+    },
+    {
+      name: 'missing logging/setLevel (inspector)',
+      target: 'inspector',
+      mutate: (doc) => {
+        doc.transcript = doc.transcript.filter(
+          (e) => !(e.invocationLabel === 'logging/setLevel warning' && (e.message?.method === 'logging/setLevel' || e.message?.id === 1)),
+        );
+      },
+      expectPattern: /logging\/setLevel/i,
+    },
+    {
+      name: 'missing capabilities.resources.subscribe (inspector)',
+      target: 'inspector',
+      mutate: (doc) => {
+        const resp = doc.transcript.find(
+          (e) => e.invocationIndex === 0 && e.direction === 'server' && e.message?.id === 0,
+        );
+        delete resp.message.result.capabilities.resources.subscribe;
+      },
+      expectPattern: /resources\.subscribe/i,
     },
   ];
 

@@ -516,27 +516,42 @@ TEST_CASE("v050.completion.capabilities_registration_and_frozen_state", "[v050][
 
         REQUIRE(server.start());
 
-        // Frozen-registry invariant: all 4 new v0.5.0 registration methods return sdk_errc::invalid_state.
-        auto f1 = server.register_resource_template(
+        // ADR-007: dynamic registration succeeds while running and fails with invalid_state once stopped.
+        auto d1 = server.register_resource_template(
             synapse::resource_template{.uriTemplate = "app://late/{id}", .name = "L", .description = "d"},
             make_echo_template_handler("l"));
+        REQUIRE(d1.has_value());
+
+        auto d2 = server.register_prompt_completion("other_p", dummy_completion);
+        REQUIRE(d2.has_value());
+
+        auto d3 = server.register_resource_template_completion("app://other/{id}", dummy_completion);
+        REQUIRE(d3.has_value());
+
+        REQUIRE(server.unregister_completion().has_value());
+        auto d4 = server.register_completion(dummy_completion);
+        REQUIRE(d4.has_value());
+
+        server.stop();
+        REQUIRE(server.wait());
+
+        auto f1 = server.register_resource_template(
+            synapse::resource_template{.uriTemplate = "app://stopped/{id}", .name = "S", .description = "d"},
+            make_echo_template_handler("s"));
         REQUIRE_FALSE(f1.has_value());
         CHECK(f1.error().code == synapse::sdk_errc::invalid_state);
 
-        auto f2 = server.register_prompt_completion("other_p", dummy_completion);
+        auto f2 = server.register_prompt_completion("known_p", dummy_completion);
         REQUIRE_FALSE(f2.has_value());
         CHECK(f2.error().code == synapse::sdk_errc::invalid_state);
 
-        auto f3 = server.register_resource_template_completion("app://other/{id}", dummy_completion);
+        auto f3 = server.register_resource_template_completion("app://known/{id}", dummy_completion);
         REQUIRE_FALSE(f3.has_value());
         CHECK(f3.error().code == synapse::sdk_errc::invalid_state);
 
         auto f4 = server.register_completion(dummy_completion);
         REQUIRE_FALSE(f4.has_value());
         CHECK(f4.error().code == synapse::sdk_errc::invalid_state);
-
-        server.stop();
-        REQUIRE(server.wait());
     }
 }
 

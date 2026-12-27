@@ -64,6 +64,15 @@ static_assert(std::is_same_v<decltype(synapse::request_context::deadline),
 static_assert(std::is_same_v<decltype(synapse::request_context::sinks),
                              synapse::detail::request_sink_handle>);
 
+// v0.6.0 server_options members.
+static_assert(std::is_same_v<decltype(synapse::server_options::enable_tools_list_changed), bool>);
+static_assert(std::is_same_v<decltype(synapse::server_options::enable_resources_list_changed), bool>);
+static_assert(std::is_same_v<decltype(synapse::server_options::enable_prompts_list_changed), bool>);
+static_assert(std::is_same_v<decltype(synapse::server_options::enable_resource_subscriptions), bool>);
+static_assert(std::is_same_v<decltype(synapse::server_options::enable_logging), bool>);
+static_assert(std::is_same_v<decltype(synapse::server_options::default_log_level), synapse::log_level>);
+static_assert(std::is_same_v<decltype(synapse::server_options::max_resource_subscriptions), std::size_t>);
+
 // v0.5.0 rich content & result types.
 static_assert(std::is_same_v<synapse::prompt_role, synapse::role>);
 static_assert(std::is_same_v<synapse::content_block,
@@ -129,10 +138,17 @@ TEST_CASE("M1.contract.defaults", "[M1][contract]") {
     REQUIRE(server.list_page_size == std::nullopt);
     REQUIRE(server.max_binary_content_bytes == 524'288);
     REQUIRE(server.max_icon_data_bytes == 65'536);
+    REQUIRE_FALSE(server.enable_tools_list_changed);
+    REQUIRE_FALSE(server.enable_resources_list_changed);
+    REQUIRE_FALSE(server.enable_prompts_list_changed);
+    REQUIRE_FALSE(server.enable_resource_subscriptions);
+    REQUIRE_FALSE(server.enable_logging);
+    REQUIRE(server.default_log_level == synapse::log_level::info);
+    REQUIRE(server.max_resource_subscriptions == 256);
 
     const synapse::server_info info;
     REQUIRE(info.name == "synapse-mcp-server");
-    REQUIRE(info.version == "0.5.0");
+    REQUIRE(info.version == "0.6.0");
 
     const synapse::request_context ctx{.id = std::int64_t{1}, .stop = {}};
     REQUIRE_FALSE(ctx.stop_requested());

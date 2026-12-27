@@ -25,6 +25,7 @@ struct consumer_transport {
     std::mutex mutex;
     std::condition_variable changed;
     std::vector<nlohmann::json> output;
+    std::vector<nlohmann::json> notifications;
     std::atomic<bool> stopped{false};
 
     std::expected<void, synapse::sdk_error> start(decltype(message) cb, decltype(closed) close = {}) {
@@ -34,7 +35,11 @@ struct consumer_transport {
     }
     std::expected<void, synapse::sdk_error> send(const nlohmann::json& wire) {
         std::lock_guard lock(mutex);
-        output.push_back(wire);
+        if (!wire.contains("id") && wire.contains("method")) {
+            notifications.push_back(wire);
+        } else {
+            output.push_back(wire);
+        }
         changed.notify_all();
         return {};
     }
@@ -73,9 +78,13 @@ int main() {
         return 1;
     }
 
-    // Live v0.5.0 surface checks: outputSchema, resource template, completions, request_context v2.
+    // Live v0.6.0 surface checks: outputSchema, resource template, completions, active progress sink,
+    // dynamic post-start registration, logging, and subscriptions.
     consumer_transport transport;
-    synapse::server server(transport, {.name = "consumer-check", .version = "0.5.0"});
+    synapse::server_options options;
+    options.enable_tools_list_changed = true;
+    options.enable_resource_subscriptions = true;
+    synapse::server server(transport, {.name = "consumer-check", .version = "0.6.0"}, options);
 
     std::atomic<bool> saw_progress{false};
     std::atomic<bool> ctx_flags_ok{false};
@@ -95,8 +104,8 @@ int main() {
             [&](const nlohmann::json&, const synapse::request_context& ctx)
                 -> std::expected<synapse::tool_result, synapse::handler_error> {
                 saw_progress = ctx.has_progress_token();
-                ctx_flags_ok = !ctx.can_report_progress() && !ctx.can_log() && !ctx.stop_requested() &&
-                               !ctx.report_progress(1.0) &&
+                ctx_flags_ok = ctx.can_report_progress() && !ctx.can_log() && !ctx.stop_requested() &&
+                               ctx.report_progress(1.0, 1.0, "done") &&
                                !ctx.log(synapse::log_level::info, "consumer", nlohmann::json{{"ok", true}});
                 return synapse::tool_result::from_structured(nlohmann::json{{"count", 7}});
             })) {
@@ -185,11 +194,37 @@ int main() {
         {"ref", {{"type", "ref/prompt"}, {"name", "greet"}}},
         {"argument", {{"name", "tone"}, {"value", "f"}}}
     });
+    const auto sub_reply = transport.request(5, "resources/subscribe", {{"uri", "app://items/alpha"}});
+    const bool updated_ok = server.notify_resource_updated("app://items/alpha");
+    const auto dyn_added = server.register_tool(
+        {.name = "consumer.dynamic", .description = "Dynamic tool", .inputSchema = {{"type", "object"}}},
+        [](const nlohmann::json&, const synapse::request_context&)
+            -> std::expected<synapse::tool_result, synapse::handler_error> {
+            return synapse::tool_result::from_text("dyn");
+        });
 
     server.stop();
     if (!server.wait()) return 10;
 
     if (!saw_progress.load() || !ctx_flags_ok.load()) return 11;
+    if (!sub_reply.contains("result") || sub_reply["result"] != nlohmann::json::object() ||
+        !updated_ok || !dyn_added.has_value()) {
+        return 16;
+    }
+    bool saw_progress_wire = false;
+    bool saw_updated_wire = false;
+    bool saw_list_changed_wire = false;
+    for (const auto& notif : transport.notifications) {
+        const auto m = notif.value("method", "");
+        if (m == "notifications/progress" && notif["params"]["progressToken"] == "tok-1") {
+            saw_progress_wire = true;
+        } else if (m == "notifications/resources/updated" && notif["params"]["uri"] == "app://items/alpha") {
+            saw_updated_wire = true;
+        } else if (m == "notifications/tools/list_changed") {
+            saw_list_changed_wire = true;
+        }
+    }
+    if (!saw_progress_wire || !saw_updated_wire || !saw_list_changed_wire) return 17;
     if (!tool_reply.contains("result") ||
         tool_reply["result"]["structuredContent"]["count"] != 7 ||
         nlohmann::json::parse(tool_reply["result"]["content"][0]["text"].get<std::string>())["count"] != 7) {

@@ -115,6 +115,14 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
     };
     client = new Client({name:'synapse-interop',version:'1.0.0'}, {versionNegotiation:{mode:'legacy'}, supportedProtocolVersions:[REVISION]});
     const opts = {timeout:5000};
+    const logNotifications = [];
+    const resourceUpdates = [];
+    let toolListChangedCount = 0;
+    let resourceListChangedCount = 0;
+    client.setNotificationHandler('notifications/message', notification => { logNotifications.push(notification.params); });
+    client.setNotificationHandler('notifications/resources/updated', notification => { resourceUpdates.push(notification.params); });
+    client.setNotificationHandler('notifications/tools/list_changed', () => { toolListChangedCount += 1; });
+    client.setNotificationHandler('notifications/resources/list_changed', () => { resourceListChangedCount += 1; });
     await client.connect(transport, opts);
     const init = transcript.find(e => e.direction === 'client' && e.message.method === 'initialize');
     assert.equal(init?.message.params.protocolVersion, REVISION);
@@ -124,13 +132,13 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
     if (!wrong && !failed) {
       const initResult = reply.message.result;
       assert.equal(initResult.serverInfo?.name, 'native-status');
-      assert.equal(initResult.serverInfo?.version, '0.5.0');
+      assert.equal(initResult.serverInfo?.version, '0.6.0');
       assert.equal(typeof initResult.serverInfo?.title, 'string');
       assert.ok(initResult.serverInfo.title.length > 0);
       assert.ok(Array.isArray(initResult.serverInfo?.icons) && initResult.serverInfo.icons.length >= 1);
       assert.equal(typeof initResult.instructions, 'string');
       assert.ok(initResult.instructions.length > 0);
-      for (const cap of ['tools', 'resources', 'prompts', 'completions']) {
+      for (const cap of ['tools', 'resources', 'prompts', 'completions', 'logging']) {
         assert.ok(
           initResult.capabilities?.[cap] &&
           typeof initResult.capabilities[cap] === 'object' &&
@@ -138,6 +146,10 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
           `missing capability ${cap}`
         );
       }
+      assert.equal(initResult.capabilities.tools.listChanged, true);
+      assert.equal(initResult.capabilities.resources.listChanged, true);
+      assert.equal(initResult.capabilities.resources.subscribe, true);
+      assert.equal(initResult.capabilities.prompts.listChanged, true);
     }
     const tools = await client.listTools({}, opts);
     const statusTool = tools.tools.find(t => t.name === 'app.status');
@@ -145,6 +157,9 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
     assert.ok(statusTool.outputSchema && typeof statusTool.outputSchema === 'object');
     assert.equal(statusTool.annotations?.readOnlyHint, true);
     assert.ok(Array.isArray(statusTool.icons) && statusTool.icons.length >= 1);
+    if (!wrong && !failed) {
+      await client.subscribeResource({uri:'app://status'}, opts);
+    }
     const result = await client.callTool({name:'app.status',arguments:{}}, opts);
     assert.notEqual(result.isError, true);
     assert.ok(result.structuredContent && typeof result.structuredContent === 'object');
@@ -153,6 +168,45 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
     assert.equal(state.counter_scope, 'app.status tool invocations');
     assert.ok(Number.isInteger(state.uptime_ms) && state.uptime_ms >= 0);
     assert.deepEqual(result.structuredContent, state);
+    if (!wrong && !failed) {
+      assert.equal(resourceUpdates.length, 1);
+      assert.equal(resourceUpdates[0]?.uri, 'app://status');
+      await client.unsubscribeResource({uri:'app://status'}, opts);
+      const notifyAfterUnsub = await client.callTool({name:'app.mutate_demo', arguments:{action:'notify_status'}}, opts);
+      assert.equal(notifyAfterUnsub.structuredContent?.applied, false);
+      assert.equal(resourceUpdates.length, 1);
+
+      await client.setLoggingLevel('warning', opts);
+      const progressEvents = [];
+      const progressRes = await client.callTool(
+        {name:'app.progress_demo', arguments:{steps:3, logger:'ts-interop'}},
+        {...opts, onprogress: p => progressEvents.push(p)}
+      );
+      assert.equal(progressRes.structuredContent?.progress_emitted, 3);
+      assert.equal(progressRes.structuredContent?.logs_emitted, 1);
+      assert.equal(progressEvents.length, 3);
+      assert.deepEqual(progressEvents.map(p => p.progress), [1, 2, 3]);
+      assert.deepEqual(progressEvents.map(p => p.total), [3, 3, 3]);
+      assert.equal(progressEvents[2].message, 'step 3/3');
+      assert.equal(logNotifications.length, 1);
+      assert.equal(logNotifications[0].level, 'warning');
+      assert.equal(logNotifications[0].logger, 'ts-interop');
+      assert.equal(logNotifications[0].data?.event, 'progress_demo_warning');
+
+      const addToolRes = await client.callTool({name:'app.mutate_demo', arguments:{action:'add_tool'}}, opts);
+      assert.equal(addToolRes.structuredContent?.applied, true);
+      assert.equal(toolListChangedCount, 1);
+      const toolsAfterAdd = await client.listTools({}, opts);
+      assert.ok(toolsAfterAdd.tools.some(t => t.name === 'app.dynamic_ping'));
+      const dynPing = await client.callTool({name:'app.dynamic_ping', arguments:{}}, opts);
+      assert.deepEqual(dynPing.structuredContent, {dynamic:true, ok:true});
+      const removeToolRes = await client.callTool({name:'app.mutate_demo', arguments:{action:'remove_tool'}}, opts);
+      assert.equal(removeToolRes.structuredContent?.applied, true);
+      assert.equal(toolListChangedCount, 2);
+      const toolsAfterRemove = await client.listTools({}, opts);
+      assert.ok(!toolsAfterRemove.tools.some(t => t.name === 'app.dynamic_ping'));
+      assert.equal(resourceListChangedCount, 0);
+    }
     const resources = await client.listResources({}, opts);
     assert.ok(resources.resources.some(r => r.uri === 'app://status'));
     const badgeMeta = resources.resources.find(r => r.uri === 'app://badge.png');
@@ -236,6 +290,8 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
         setProtocolVersion(version) { return pagedInner.setProtocolVersion?.(version); }
       };
       const pagedClient = new Client({name:'synapse-interop-paged',version:'1.0.0'}, {versionNegotiation:{mode:'legacy'}, supportedProtocolVersions:[REVISION]});
+      let pagedResListChanged = 0;
+      pagedClient.setNotificationHandler('notifications/resources/list_changed', () => { pagedResListChanged += 1; });
       try {
         await pagedClient.connect(pagedTransport, opts);
         const page1 = await pagedClient.request({method:'resources/list', params:{}}, opts);
@@ -246,6 +302,18 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
         assert.equal(page2.resources.length, 1);
         assert.equal(page2.nextCursor, undefined);
         assert.deepEqual([page1.resources[0].uri, page2.resources[0].uri], ['app://badge.png', 'app://status']);
+        const stalePage1 = await pagedClient.request({method:'resources/list', params:{}}, opts);
+        assert.equal(typeof stalePage1.nextCursor, 'string');
+        const addRes = await pagedClient.callTool({name:'app.mutate_demo', arguments:{action:'add_resource'}}, opts);
+        assert.equal(addRes.structuredContent?.applied, true);
+        assert.equal(pagedResListChanged, 1);
+        await assert.rejects(
+          () => pagedClient.listResources({cursor:stalePage1.nextCursor}, opts),
+          err => err?.code === -32602
+        );
+        const remRes = await pagedClient.callTool({name:'app.mutate_demo', arguments:{action:'remove_resource'}}, opts);
+        assert.equal(remRes.structuredContent?.applied, true);
+        assert.equal(pagedResListChanged, 2);
         await assert.rejects(
           () => pagedClient.listResources({cursor:'invalid-cursor-not-32-chars'}, opts),
           err => err?.code === -32602

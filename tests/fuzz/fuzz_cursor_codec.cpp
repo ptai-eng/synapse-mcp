@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -43,17 +45,33 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         fuzz_check(synapse::detail::encode_base64url_nopad(*b64u_first) == token);
     }
 
-    // Exercise cursor codec across all 4 list methods and generations {0, 1}.
+    // Exercise cursor codec across all 4 list methods and multi-generation values
+    // (including any generation embedded directly in a well-sized Base64URL token).
     constexpr std::array<synapse::detail::list_method, 4> methods{
         synapse::detail::list_method::tools,
         synapse::detail::list_method::resources,
         synapse::detail::list_method::resource_templates,
         synapse::detail::list_method::prompts,
     };
-    constexpr std::array<std::uint64_t, 2> generations{0u, 1u};
+    std::array<std::uint64_t, 7> generations{
+        0u,
+        1u,
+        2u,
+        42u,
+        0x123456789ABCDEF0ULL,
+        (std::numeric_limits<std::uint64_t>::max)(),
+        0u,
+    };
+    std::size_t generation_count = 6;
+    if (b64u_first.has_value() && b64u_first->size() == synapse::detail::cursor_raw_bytes) {
+        generations[6] = synapse::detail::pagination_internal::read_be64(
+            std::span<const std::byte, 8>(b64u_first->data() + 4, 8));
+        generation_count = 7;
+    }
 
     for (const auto method : methods) {
-        for (const auto gen : generations) {
+        for (std::size_t gi = 0; gi < generation_count; ++gi) {
+            const std::uint64_t gen = generations[gi];
             const auto first = synapse::detail::decode_cursor(token, method, gen);
             const auto second = synapse::detail::decode_cursor(token, method, gen);
             fuzz_check(first.has_value() == second.has_value());
@@ -83,6 +101,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                 }
             }
             fuzz_check(!synapse::detail::decode_cursor(token, method, gen ^ 1u).has_value());
+            fuzz_check(!synapse::detail::decode_cursor(token, method, gen + 1u).has_value());
 
             // Mutation invariant: flipping any raw payload bit must fail decode.
             fuzz_check(b64u_first.has_value() && b64u_first->size() == synapse::detail::cursor_raw_bytes);
