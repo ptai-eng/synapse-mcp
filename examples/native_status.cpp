@@ -1,7 +1,7 @@
 #include "native_status_state.hpp"
-#include <charconv>
 #include <cstddef>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -23,14 +23,19 @@ std::optional<std::optional<std::size_t>> parse_page_size_arg(int argc, char** a
     if (value.empty()) {
         return std::nullopt;
     }
+    constexpr std::size_t max_val = (std::numeric_limits<std::size_t>::max)();
+    std::size_t parsed = 0;
     for (const char ch : value) {
         if (ch < '0' || ch > '9') {
             return std::nullopt;
         }
+        const auto digit = static_cast<std::size_t>(ch - '0');
+        if (parsed > (max_val - digit) / 10u) {
+            return std::nullopt;
+        }
+        parsed = parsed * 10u + digit;
     }
-    std::size_t parsed = 0;
-    const auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), parsed);
-    if (ec != std::errc{} || ptr != value.data() + value.size() || parsed < 1) {
+    if (parsed < 1) {
         return std::nullopt;
     }
     return std::optional<std::size_t>{parsed};

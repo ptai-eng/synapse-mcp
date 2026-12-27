@@ -54,7 +54,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         fuzz_check(unique_vars.insert(name).second);
         fuzz_check(compiled.has_variable(name));
     }
-    fuzz_check(!compiled.has_variable("__synapse_nonexistent_var__"));
+    // Syntactically impossible RFC 6570 variable names must never match.
+    fuzz_check(!compiled.has_variable(""));
+    fuzz_check(!compiled.has_variable("not/a{valid}var"));
+    if (!unique_vars.contains("__synapse_nonexistent_var__")) {
+        fuzz_check(!compiled.has_variable("__synapse_nonexistent_var__"));
+    }
 
     const auto match1 = compiled.match(uri);
     const auto match2 = compiled.match(uri);

@@ -28,6 +28,9 @@ else()
     )
 endif()
 FetchContent_MakeAvailable(Catch2)
+# Compile Catch2 with at least C++17 so MSVC (which defaults to C++14) emits
+# C++17+ StringMaker symbols (std::byte, std::string_view) without C++23 deprecation warnings.
+target_compile_features(Catch2 PUBLIC cxx_std_17)
 
 add_executable(synapse_tests main.cpp)
 target_link_libraries(synapse_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)

@@ -293,13 +293,9 @@ public:
 
         const std::size_t n = uri.size();
         const std::size_t stride = n + 1;
-        const char* const uri_data = uri.data();
         std::vector<std::uint8_t> curr_reach(stride, 0);
         std::vector<std::uint8_t> next_reach(stride, 0);
-        std::vector<std::uint16_t> layers(variable_names_.size() * stride);
-        if (!layers.empty()) {
-            std::memset(layers.data(), 0xFF, layers.size() * sizeof(std::uint16_t));
-        }
+        std::vector<std::uint16_t> layers(variable_names_.size() * stride, k_unreach);
 
         curr_reach[0] = 1;
 
@@ -314,7 +310,7 @@ public:
                 if (m == 1) {
                     const char target = step.literal_text[0];
                     for (std::size_t p = 0; p < n; ++p) {
-                        if (curr[p] != 0 && uri_data[p] == target) {
+                        if (curr[p] != 0 && uri[p] == target) {
                             next[p + 1] = 1;
                             any_reached = true;
                         }
@@ -324,7 +320,7 @@ public:
                     const std::size_t* const pi = step.kmp_pi.data();
                     std::size_t matched = 0;
                     for (std::size_t i = 0; i < n; ++i) {
-                        const char ch = uri_data[i];
+                        const char ch = uri[i];
                         while (matched > 0 && ch != pat[matched]) {
                             matched = pi[matched - 1];
                         }
@@ -352,7 +348,7 @@ public:
                         if (curr[i] != 0 && active_start == k_unreach) {
                             active_start = static_cast<std::uint16_t>(i);
                         }
-                        const char ch = uri_data[i];
+                        const char ch = uri[i];
                         const bool is_pct = (ch == '%' && n - i >= 3);
                         const std::size_t atom_len = is_pct ? 3 : 1;
                         if (active_start != k_unreach) {
@@ -374,7 +370,7 @@ public:
                 } else {
                     const char prefix = step.prefix;
                     for (std::size_t i = 0; i < n;) {
-                        const char ch = uri_data[i];
+                        const char ch = uri[i];
                         const bool is_pct = (ch == '%' && n - i >= 3);
                         const std::size_t atom_len = is_pct ? 3 : 1;
                         if (active_start != k_unreach) {
@@ -405,7 +401,6 @@ public:
                 for (std::size_t j = 0; j < group_size; ++j) {
                     const std::string& name = variable_names_[step.group_var_indices[j]];
                     const std::size_t name_len = name.size();
-                    const char* const name_data = name.data();
                     std::uint16_t* const layer = layers.data() + (step.layer_offset + j) * stride;
                     const std::uint16_t* const prev_layer =
                         j > 0 ? (layers.data() + (step.layer_offset + j - 1) * stride) : nullptr;
@@ -419,12 +414,12 @@ public:
                     }
 
                     const auto scan_named = [&](std::size_t p, char delim, bool is_first) {
-                        if (p >= n || uri_data[p] != delim) {
+                        if (p >= n || uri[p] != delim) {
                             return;
                         }
                         const std::size_t name_start = p + 1;
                         if (n - name_start < name_len ||
-                            std::memcmp(uri_data + name_start, name_data, name_len) != 0) {
+                            uri.compare(name_start, name_len, name) != 0) {
                             return;
                         }
                         const std::size_t after_name = name_start + name_len;
@@ -434,11 +429,11 @@ public:
                         if (step.allow_bare_empty) {
                             layer[after_name] = tag;
                         }
-                        if (after_name < n && uri_data[after_name] == '=') {
+                        if (after_name < n && uri[after_name] == '=') {
                             std::size_t cur = after_name + 1;
                             layer[cur] = tag;
                             while (cur < n) {
-                                const char ch = uri_data[cur];
+                                const char ch = uri[cur];
                                 if (ch == '%') {
                                     if (n - cur < 3) {
                                         break;
