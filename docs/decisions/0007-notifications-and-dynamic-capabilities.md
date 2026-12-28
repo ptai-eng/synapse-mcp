@@ -1,6 +1,6 @@
 # ADR-007: Server notifications, dynamic registry snapshot-swap, subscriptions, and 2026-07-28 era mapping
 
-- Status: Proposed for v0.6.0 (pending adversarial verification)
+- Status: Implemented and locally verified for v0.6.0 on `132a83c` (pending hosted CI and `v0.6.0` release tag)
 - Date: 2026-12-27
 - Applies to: Synapse MCP v0.6.0 and subsequent `0.x` releases until superseded
 - Supersedes: Frozen-registry-after-`start()` clause and strict worker-only `filter_output` thread clause of [ADR-002](0002-runtime-ownership.md) (and [ADR-006](0006-rich-static-surface.md) hard invariant #1); all other invariants of `ADR-001` through `ADR-006` remain in force
