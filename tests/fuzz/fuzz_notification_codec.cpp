@@ -127,7 +127,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             fuzz_check(expected_name.has_value());
             fuzz_check(encoded_log->at("jsonrpc") == "2.0");
             fuzz_check(encoded_log->at("method") == "notifications/message");
-            fuzz_check(encoded_log->at("params").at("level") == *expected_name);
+            fuzz_check(encoded_log->at("params").at("level").is_string() &&
+                       encoded_log->at("params").at("level").get<std::string_view>() ==
+                           *expected_name);
             fuzz_check(encoded_log->at("params").contains("data"));
             fuzz_check(synapse::detail::valid_structured_json(encoded_log->at("params").at("data")));
             if (encoded_log->at("params").contains("logger")) {
