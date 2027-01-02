@@ -23,7 +23,7 @@ struct tool_runtime_state {
     std::size_t configured_burst = 0;
     double configured_rps = 0.0;
     double tokens = 0.0;
-    std::chrono::steady_clock::time_point last{};
+    std::chrono::steady_clock::time_point last;
     bool clock_started = false;
 };
 
@@ -40,7 +40,7 @@ enum class admission_status {
 class server_policy {
     const server_options& options_;
     double tokens_;
-    std::chrono::steady_clock::time_point last_{};
+    std::chrono::steady_clock::time_point last_;
     bool clock_started_ = false;
     mutable std::mutex policy_mutex_;
     mutable std::mutex allow_mutex_;

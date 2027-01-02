@@ -203,7 +203,7 @@ public:
         try {
             std::shared_ptr<executor> chosen = options_.executor
                 ? options_.executor
-                : std::make_shared<detail::owned_executor_adapter>(options_.max_pending_requests);
+                : std::shared_ptr<executor>(new detail::owned_executor_adapter(options_.max_pending_requests));
             auto deadlines = std::make_unique<detail::deadline_scheduler>(
                 options_.now, [this](const std::shared_ptr<detail::deadline_entry>& entry) {
                     callback_scope scope(this);

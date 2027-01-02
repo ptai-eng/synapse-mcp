@@ -151,7 +151,7 @@ TEST_CASE("M1.executor.allocation_failure_releases_captures_outside_lock", "[M1]
     bool reached_success = false;
     // Enumerate allocation positions instead of depending on a library's node or
     // stop-state sizes. Exercise work ownership, stop-state and list allocations.
-    for (int position = 0; position != 16 && !reached_success; ++position) {
+    for (int position = 0; position != 32 && !reached_success; ++position) {
         owned_executor executor;
         destructor_reentry_probe probe(executor);
         auto lifetime = std::make_shared<reenter_on_destroy>(probe);

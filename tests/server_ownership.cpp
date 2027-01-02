@@ -24,7 +24,7 @@ thread_local synapse::server* stop_on_executor_allocation = nullptr;
 #endif
 
 SYNAPSE_TEST_NOINLINE void* operator new(std::size_t size) {
-    if (size == sizeof(synapse::detail::owned_executor)) {
+    if (size == sizeof(synapse::detail::owned_executor_adapter)) {
         if (auto* owner = std::exchange(server_start_interruption::stop_on_executor_allocation, nullptr)) owner->stop();
     }
     if (auto* memory = std::malloc(size ? size : 1)) return memory;

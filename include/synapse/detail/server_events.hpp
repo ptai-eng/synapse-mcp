@@ -131,7 +131,7 @@ struct server_operation {
     std::atomic<bool> timed_out{false};
     std::atomic<bool> promoted_exclusive{false};
     std::shared_ptr<deadline_entry> deadline;
-    std::chrono::steady_clock::time_point admitted_at{};
+    std::chrono::steady_clock::time_point admitted_at;
     bool has_admitted_at = false;
     bool started_emitted = false;
 
@@ -277,7 +277,7 @@ class request_observer_guard {
     std::function<std::chrono::steady_clock::time_point()> const* now_fn_;
     std::string_view method_;
     std::string_view tool_name_;
-    std::chrono::steady_clock::time_point started_at_{};
+    std::chrono::steady_clock::time_point started_at_;
     std::chrono::nanoseconds queue_wait_{};
 public:
     request_observer_guard(const std::shared_ptr<server_observer>& obs,

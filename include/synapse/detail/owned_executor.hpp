@@ -36,7 +36,10 @@ public:
 
     explicit owned_executor(std::size_t max_pending = 16)
         : max_pending_(max_pending), stopping_(max_pending == 0), finished_(max_pending == 0) {
-        if (max_pending_ != 0) worker_ = std::thread([this] { run(); });
+        if (max_pending_ != 0) {
+            pending_index_.reserve((std::min)(max_pending_, std::size_t{64}));
+            worker_ = std::thread([this] { run(); });
+        }
     }
 
     owned_executor(const owned_executor&) = delete;
@@ -67,25 +70,27 @@ public:
         if (!key || !call) {
             return std::unexpected(sdk_error{sdk_errc::invalid_state, "Invalid executor invocation"});
         }
-        // Construct work (including stop state), list node, and key outside mutex_
-        // so capture destructors can re-enter even on failure/rejection.
+        // Construct work (including stop state), list node, key, and map node
+        // outside mutex_ so capture destructors can re-enter even on failure/rejection.
         std::list<std::shared_ptr<work>> prepared;
         prepared.push_back(std::make_shared<work>(
             std::move(*key), std::move(id), std::move(progress), deadline, std::move(call)));
-        const auto key_copy = prepared.front()->key;
+        index_map prepared_index;
+        prepared_index.emplace(prepared.front()->key, prepared.begin());
+        auto index_node = prepared_index.extract(prepared_index.begin());
         {
             std::lock_guard lock(mutex_);
             if (stopping_) {
                 return std::unexpected(sdk_error{sdk_errc::invalid_state, "Executor admission is closed"});
             }
-            if ((active_ && active_->key == key_copy) || pending_index_.contains(key_copy.view())) {
+            if ((active_ && active_->key == index_node.key()) || pending_index_.contains(index_node.key().view())) {
                 return std::unexpected(sdk_error{sdk_errc::invalid_state, "Duplicate in-flight request ID"});
             }
             if (pending_.size() >= max_pending_) {
                 return std::unexpected(sdk_error{sdk_errc::resource_exhausted, "Executor queue is full"});
             }
-            // Strong exception safety: insert index entry before noexcept splice.
-            pending_index_.emplace(key_copy, prepared.begin());
+            // Strong exception safety: insert pre-allocated node before noexcept splice.
+            pending_index_.insert(std::move(index_node));
             pending_.splice(pending_.end(), prepared);
         }
         changed_.notify_one();

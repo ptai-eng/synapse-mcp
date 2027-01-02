@@ -50,75 +50,127 @@ inline engine::evaluation_options options() {
     return result;
 }
 inline bool representable(const nlohmann::json& value) {
-    if (value.is_binary() || value.is_discarded()) return false;
-    if (value.is_number_float() && !std::isfinite(value.get<double>())) return false;
-    if (value.is_structured())
-        for (const auto& child : value) if (!representable(child)) return false;
+    std::vector<const nlohmann::json*> stack;
+    stack.push_back(&value);
+    while (!stack.empty()) {
+        const nlohmann::json* cur = stack.back();
+        stack.pop_back();
+        if (cur->is_binary() || cur->is_discarded()) return false;
+        if (cur->is_number_float() && !std::isfinite(cur->get<double>())) return false;
+        if (cur->is_structured()) {
+            for (const auto& child : *cur) stack.push_back(&child);
+        }
+    }
     return true;
 }
 class policy_error : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
-// Direct nlohmann::json -> jsoncons::json converter (bypasses dump() -> parse()).
+// Direct iterative nlohmann::json -> jsoncons::json converter (bypasses dump() -> parse()).
 // Preserves exact integer/unsigned/double storage types (including -0.0 bits),
 // preserves embedded NULs, rejects binary/discarded/non-finite/invalid-UTF-8,
-// and caps nesting depth at 1024 to match jsoncons::json_options::max_nesting_depth.
+// and caps nesting depth at 1024 to match jsoncons::json_options::max_nesting_depth
+// with O(1) C++ call-stack usage (safe on Windows Debug 1 MB default stacks).
 inline std::expected<json, validation_failure_kind> try_convert(
     const nlohmann::json& value, std::size_t max_depth = 1024) {
-    struct converter {
-        std::size_t max_depth;
-        std::expected<json, validation_failure_kind> run(const nlohmann::json& v, std::size_t depth) const {
-            switch (v.type()) {
-                case nlohmann::json::value_t::null:
-                    return json::null();
-                case nlohmann::json::value_t::boolean:
-                    return json(v.get<bool>());
-                case nlohmann::json::value_t::number_integer:
-                    return json(v.get<std::int64_t>());
-                case nlohmann::json::value_t::number_unsigned:
-                    return json(v.get<std::uint64_t>());
-                case nlohmann::json::value_t::number_float: {
-                    const double d = v.get<double>();
-                    if (!std::isfinite(d)) return std::unexpected(validation_failure_kind::invalid_instance);
-                    return json(d);
-                }
-                case nlohmann::json::value_t::string: {
-                    const auto& s = v.get_ref<const std::string&>();
-                    if (!valid_utf8(s)) return std::unexpected(validation_failure_kind::invalid_instance);
-                    return json(std::string_view(s.data(), s.size()));
-                }
-                case nlohmann::json::value_t::array: {
-                    if (depth >= max_depth) return std::unexpected(validation_failure_kind::invalid_instance);
-                    json out = json::array();
-                    out.reserve(v.size());
-                    for (const auto& elem : v) {
-                        auto converted = run(elem, depth + 1);
-                        if (!converted) return std::unexpected(converted.error());
-                        out.push_back(std::move(*converted));
-                    }
-                    return out;
-                }
-                case nlohmann::json::value_t::object: {
-                    if (depth >= max_depth) return std::unexpected(validation_failure_kind::invalid_instance);
-                    json out = json::object();
-                    out.reserve(v.size());
-                    for (const auto& [k, elem] : v.items()) {
-                        if (!valid_utf8(k)) return std::unexpected(validation_failure_kind::invalid_instance);
-                        auto converted = run(elem, depth + 1);
-                        if (!converted) return std::unexpected(converted.error());
-                        out.try_emplace(std::string_view(k.data(), k.size()), std::move(*converted));
-                    }
-                    return out;
-                }
-                case nlohmann::json::value_t::binary:
-                case nlohmann::json::value_t::discarded:
-                    return std::unexpected(validation_failure_kind::invalid_instance);
+    auto convert_scalar = [](const nlohmann::json& v) -> std::expected<json, validation_failure_kind> {
+        switch (v.type()) {
+            case nlohmann::json::value_t::null:
+                return json::null();
+            case nlohmann::json::value_t::boolean:
+                return json(v.get<bool>());
+            case nlohmann::json::value_t::number_integer:
+                return json(v.get<std::int64_t>());
+            case nlohmann::json::value_t::number_unsigned:
+                return json(v.get<std::uint64_t>());
+            case nlohmann::json::value_t::number_float: {
+                const double d = v.get<double>();
+                if (!std::isfinite(d)) return std::unexpected(validation_failure_kind::invalid_instance);
+                return json(d);
             }
-            return std::unexpected(validation_failure_kind::invalid_instance);
+            case nlohmann::json::value_t::string: {
+                const auto& s = v.get_ref<const std::string&>();
+                if (!valid_utf8(s)) return std::unexpected(validation_failure_kind::invalid_instance);
+                return json(std::string_view(s.data(), s.size()));
+            }
+            case nlohmann::json::value_t::array:
+            case nlohmann::json::value_t::object:
+            case nlohmann::json::value_t::binary:
+            case nlohmann::json::value_t::discarded:
+                return std::unexpected(validation_failure_kind::invalid_instance);
+        }
+        return std::unexpected(validation_failure_kind::invalid_instance);
+    };
+
+    if (!value.is_array() && !value.is_object()) {
+        return convert_scalar(value);
+    }
+    if (max_depth == 0) {
+        return std::unexpected(validation_failure_kind::invalid_instance);
+    }
+
+    struct frame {
+        bool is_object;
+        std::size_t depth;
+        nlohmann::json::const_iterator it;
+        nlohmann::json::const_iterator end;
+        json out;
+        std::string_view pending_key;
+    };
+
+    auto attach = [](frame& parent, json&& child) {
+        if (parent.is_object) {
+            parent.out.try_emplace(parent.pending_key, std::move(child));
+        } else {
+            parent.out.push_back(std::move(child));
         }
     };
-    return converter{max_depth}.run(value, 0);
+
+    std::vector<frame> stack;
+    {
+        const bool root_obj = value.is_object();
+        json root_out = root_obj ? json(json::object()) : json(json::array());
+        root_out.reserve(value.size());
+        stack.push_back(frame{root_obj, 0, value.begin(), value.end(), std::move(root_out), {}});
+    }
+
+    while (!stack.empty()) {
+        auto& top = stack.back();
+        if (top.it == top.end) {
+            json done = std::move(top.out);
+            stack.pop_back();
+            if (stack.empty()) return done;
+            attach(stack.back(), std::move(done));
+            continue;
+        }
+        const auto cur_it = top.it;
+        ++top.it;
+        const bool parent_obj = top.is_object;
+        if (parent_obj) {
+            const auto& k = cur_it.key();
+            if (!valid_utf8(k)) return std::unexpected(validation_failure_kind::invalid_instance);
+            top.pending_key = std::string_view(k.data(), k.size());
+        }
+        const auto& child = parent_obj ? cur_it.value() : *cur_it;
+        if (child.is_array() || child.is_object()) {
+            const std::size_t next_depth = top.depth + 1;
+            if (next_depth >= max_depth) {
+                return std::unexpected(validation_failure_kind::invalid_instance);
+            }
+            const bool child_obj = child.is_object();
+            json child_out = child_obj ? json(json::object()) : json(json::array());
+            child_out.reserve(child.size());
+            const auto cbegin = child.begin();
+            const auto cend = child.end();
+            stack.push_back(frame{child_obj, next_depth, cbegin, cend, std::move(child_out), {}});
+        } else {
+            auto converted = convert_scalar(child);
+            if (!converted) return std::unexpected(converted.error());
+            attach(top, std::move(*converted));
+        }
+    }
+    return std::unexpected(validation_failure_kind::invalid_instance);
 }
 inline json convert(const nlohmann::json& value) {
     auto result = try_convert(value);

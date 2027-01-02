@@ -115,9 +115,9 @@ TEST_CASE("v070.oracle.frame_sink.no_allocation_beyond_limit_plus_one", "[v070][
     }
     CHECK_FALSE(encoded.has_value());
     // Vendored nlohmann::detail::serializer 3.11.3 unconditionally allocates
-    // indent_string(512, ' ') (513 bytes incl. NUL); frame_sink itself never
-    // allocates past limit + 1 (and never allocates anywhere near 128 KiB).
-    CHECK(observed_max <= 513);
+    // indent_string(512, ' ') (513 B on libstdc++, rounded to 528 B on MSVC Debug);
+    // frame_sink itself never allocates past limit + 1 (and never near 128 KiB).
+    CHECK(observed_max <= 528);
 
     // At k_limit = 1024, even including serializer's fixed 513-byte indent_string,
     // a 128 KiB payload never triggers any allocation past k_limit + 16.
