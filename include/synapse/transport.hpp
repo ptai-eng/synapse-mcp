@@ -131,6 +131,27 @@ public:
         }
     }
 
+    std::expected<void, sdk_error> send_encoded(std::string&& frame) {
+        std::lock_guard lock(mutex_);
+        if (!started_ || closing_) return failure(sdk_errc::invalid_state, "Transport is not running");
+        const auto max_json = max_encoded_frame_bytes();
+        if (frame.empty() || frame.back() != '\n' || frame.size() - 1 > max_json) {
+            return failure(sdk_errc::resource_exhausted, "Encoded frame limit exceeded");
+        }
+        if (frame.size() > options_.max_outbound_bytes - queued_bytes_) {
+            return failure(sdk_errc::resource_exhausted, "Writer queue is full");
+        }
+        try {
+            const auto size = frame.size();
+            queue_.push_back(std::move(frame));
+            queued_bytes_ += size;
+            changed_.notify_all();
+            return {};
+        } catch (...) {
+            return failure(sdk_errc::resource_exhausted, "Cannot queue JSON frame");
+        }
+    }
+
     // Largest JSON frame that can be admitted, excluding the newline delimiter.
     std::size_t max_encoded_frame_bytes() const noexcept {
         if (!options_.max_outbound_bytes) return 0;

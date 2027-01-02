@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(synapse_mcp VERSION 0.6.0 LANGUAGES CXX)
+project(synapse_mcp VERSION 0.7.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -124,6 +124,12 @@ if(SYNAPSE_MCP_INSTALL)
 
     install(FILES ${_synapse_notice_files}
         DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/synapse_mcp")
+endif()
+
+# Benchmarks
+option(SYNAPSE_MCP_BUILD_BENCHMARKS "Build Synapse MCP benchmarks" OFF)
+if(SYNAPSE_MCP_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif()
 
 # Examples

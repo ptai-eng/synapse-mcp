@@ -9,3 +9,6 @@ endif()
 
 add_executable(native_status native_status.cpp)
 target_link_libraries(native_status PRIVATE synapse::mcp)
+
+add_executable(manual_loop_server manual_loop_server.cpp)
+target_link_libraries(manual_loop_server PRIVATE synapse::mcp)

@@ -357,7 +357,7 @@ inline void from_json(const nlohmann::json& j, tool_annotations& value) {
 
 struct server_info {
     std::string name = "synapse-mcp-server";
-    std::string version = "0.6.0";
+    std::string version = "0.7.0";
     std::optional<std::string> title = std::nullopt;
     std::optional<std::string> description = std::nullopt;
     std::optional<std::string> websiteUrl = std::nullopt;

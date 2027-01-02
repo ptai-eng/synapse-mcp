@@ -1,11 +1,14 @@
 #pragma once
 
+#include <synapse/executor.hpp>
 #include <synapse/handlers.hpp>
+#include <synapse/observer.hpp>
 
 #include <chrono>
 #include <cstddef>
 #include <expected>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,6 +20,18 @@ struct stdio_options {
     std::size_t max_json_depth = 64;
     std::size_t max_outbound_bytes = 4'194'304;
     std::chrono::milliseconds flush_budget{250};
+};
+
+struct tool_rate_limit {
+    std::size_t burst = 0;
+    double requests_per_second = 0.0;
+};
+
+struct tool_policy {
+    tool_concurrency concurrency = tool_concurrency::exclusive;
+    std::optional<std::size_t> max_concurrency = std::nullopt;
+    std::optional<tool_rate_limit> rate_limit = std::nullopt;
+    std::optional<std::chrono::milliseconds> deadline = std::nullopt;
 };
 
 struct server_options {
@@ -40,6 +55,10 @@ struct server_options {
     bool enable_logging = false;
     log_level default_log_level = log_level::info;
     std::size_t max_resource_subscriptions = 256;
+    // v0.7.0 (ADR-008): opt-in executor, observer, and default per-tool deadline.
+    std::shared_ptr<synapse::executor> executor = nullptr;
+    std::shared_ptr<synapse::server_observer> observer = nullptr;
+    std::optional<std::chrono::milliseconds> default_tool_deadline = std::nullopt;
 };
 
 } // namespace synapse

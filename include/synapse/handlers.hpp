@@ -78,6 +78,11 @@ struct request_context {
 
     [[nodiscard]] bool stop_requested() const noexcept { return stop.stop_requested(); }
     [[nodiscard]] bool has_progress_token() const noexcept { return progress.has_value(); }
+    // Uses wall steady_clock::now() because request_context stays a 5-member aggregate;
+    // custom fake-clock callers should check stop_requested() or anchor near steady_clock.
+    [[nodiscard]] bool deadline_exceeded() const noexcept {
+        return deadline.has_value() && std::chrono::steady_clock::now() >= *deadline;
+    }
     [[nodiscard]] bool can_report_progress() const noexcept {
         return progress.has_value() && sinks.active() && sinks.get()->can_emit_progress();
     }

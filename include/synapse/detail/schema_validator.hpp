@@ -1,5 +1,6 @@
 #pragma once
 
+#include <synapse/detail/utf8.hpp>
 #include <synapse/errors.hpp>
 #include <synapse/protocol.hpp>
 #include <nlohmann/json.hpp>
@@ -55,10 +56,74 @@ inline bool representable(const nlohmann::json& value) {
         for (const auto& child : value) if (!representable(child)) return false;
     return true;
 }
+class policy_error : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+// Direct nlohmann::json -> jsoncons::json converter (bypasses dump() -> parse()).
+// Preserves exact integer/unsigned/double storage types (including -0.0 bits),
+// preserves embedded NULs, rejects binary/discarded/non-finite/invalid-UTF-8,
+// and caps nesting depth at 1024 to match jsoncons::json_options::max_nesting_depth.
+inline std::expected<json, validation_failure_kind> try_convert(
+    const nlohmann::json& value, std::size_t max_depth = 1024) {
+    struct converter {
+        std::size_t max_depth;
+        std::expected<json, validation_failure_kind> run(const nlohmann::json& v, std::size_t depth) const {
+            switch (v.type()) {
+                case nlohmann::json::value_t::null:
+                    return json::null();
+                case nlohmann::json::value_t::boolean:
+                    return json(v.get<bool>());
+                case nlohmann::json::value_t::number_integer:
+                    return json(v.get<std::int64_t>());
+                case nlohmann::json::value_t::number_unsigned:
+                    return json(v.get<std::uint64_t>());
+                case nlohmann::json::value_t::number_float: {
+                    const double d = v.get<double>();
+                    if (!std::isfinite(d)) return std::unexpected(validation_failure_kind::invalid_instance);
+                    return json(d);
+                }
+                case nlohmann::json::value_t::string: {
+                    const auto& s = v.get_ref<const std::string&>();
+                    if (!valid_utf8(s)) return std::unexpected(validation_failure_kind::invalid_instance);
+                    return json(std::string_view(s.data(), s.size()));
+                }
+                case nlohmann::json::value_t::array: {
+                    if (depth >= max_depth) return std::unexpected(validation_failure_kind::invalid_instance);
+                    json out = json::array();
+                    out.reserve(v.size());
+                    for (const auto& elem : v) {
+                        auto converted = run(elem, depth + 1);
+                        if (!converted) return std::unexpected(converted.error());
+                        out.push_back(std::move(*converted));
+                    }
+                    return out;
+                }
+                case nlohmann::json::value_t::object: {
+                    if (depth >= max_depth) return std::unexpected(validation_failure_kind::invalid_instance);
+                    json out = json::object();
+                    out.reserve(v.size());
+                    for (const auto& [k, elem] : v.items()) {
+                        if (!valid_utf8(k)) return std::unexpected(validation_failure_kind::invalid_instance);
+                        auto converted = run(elem, depth + 1);
+                        if (!converted) return std::unexpected(converted.error());
+                        out.try_emplace(std::string_view(k.data(), k.size()), std::move(*converted));
+                    }
+                    return out;
+                }
+                case nlohmann::json::value_t::binary:
+                case nlohmann::json::value_t::discarded:
+                    return std::unexpected(validation_failure_kind::invalid_instance);
+            }
+            return std::unexpected(validation_failure_kind::invalid_instance);
+        }
+    };
+    return converter{max_depth}.run(value, 0);
+}
 inline json convert(const nlohmann::json& value) {
-    // dump validates UTF-8 and preserves string/key lengths. Reject values that
-    // serialization could silently change before calling this function.
-    return json::parse(value.dump());
+    auto result = try_convert(value);
+    if (!result) throw policy_error("Invalid schema document");
+    return std::move(*result);
 }
 inline const json& bundled_metaschema() {
     static const json value = engine::meta_resolver<json>(
@@ -80,10 +145,6 @@ inline const std::map<std::string,json>& builtin_resources() {
     }();
     return resources;
 }
-class policy_error : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
 
 // Registration-only state: compiled evaluators own their resources, and never
 // retain a reference to the application's catalog or to this resolver.
@@ -236,17 +297,12 @@ public:
         using kind = validation_failure_kind;
         if (!evaluator_) return std::unexpected(validation_failure{kind::engine_failure,{},{}});
         try {
-            if (!schema_backend::representable(instance))
-                return std::unexpected(validation_failure{kind::invalid_instance,{},{}});
-            std::string encoded;
-            try { encoded = instance.dump(); }
-            catch (const nlohmann::json::exception&) {
-                return std::unexpected(validation_failure{kind::invalid_instance,{},{}});
-            }
-            const auto value = schema_backend::json::parse(encoded);
+            auto converted = schema_backend::try_convert(instance);
+            if (!converted)
+                return std::unexpected(validation_failure{converted.error(),{},{}});
             bool mismatch = false;
             validation_failure failure{kind::instance_mismatch,{},{}};
-            evaluator_->validate(value,[&](const jsoncons::jsonschema::validation_message& message) {
+            evaluator_->validate(*converted,[&](const jsoncons::jsonschema::validation_message& message) {
                 mismatch = true;
                 failure.instance_pointer = schema_backend::diagnostic_pointer(message.instance_location().string());
                 auto schema_pointer = message.schema_location().fragment();

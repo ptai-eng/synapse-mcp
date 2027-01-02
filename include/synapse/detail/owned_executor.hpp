@@ -1,7 +1,11 @@
 #pragma once
 
+#include <synapse/detail/server_events.hpp>
+#include <synapse/executor.hpp>
 #include <synapse/handlers.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -15,36 +19,17 @@
 #include <string>
 #include <system_error>
 #include <thread>
-#include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 
 namespace synapse::detail {
-
-// Wire identity: strings differ from numbers; signed and unsigned representations
-// of the same integer compare equal, without narrowing uint64 values. Null is not
-// a valid request ID and never compares equal. Shared with server admission.
-inline bool same_request_id(const json_rpc_id& left, const json_rpc_id& right) noexcept {
-    return std::visit([](const auto& a, const auto& b) noexcept {
-        using A = std::decay_t<decltype(a)>;
-        using B = std::decay_t<decltype(b)>;
-        if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
-            return std::cmp_equal(a, b);
-        } else if constexpr (std::is_same_v<A, std::string> && std::is_same_v<B, std::string>) {
-            return a == b;
-        } else {
-            return false;
-        }
-    }, left, right);
-}
 
 // Construction starts the sole worker; there is no separate start operation.
 // stop() closes admission permanently, discards queued invocations and requests
 // active cancellation. wait() joins after stop; wait_for() never stops work.
 // A zero pending limit creates an inert executor and enqueue reports invalid_state.
 // The owner must outlive callbacks, and must not destroy this object on its worker.
-// Only one application owner should join at a time. Arbitrary callback exceptions
-// are contained here; invocation adapters own sanitized protocol error reporting.
 class owned_executor {
 public:
     using invocation = std::function<void(const request_context&)>;
@@ -61,44 +46,46 @@ public:
 
     ~owned_executor() {
         stop();
-        // Destruction from the worker violates the owner-lifetime contract; the
-        // joinable std::thread enforces it rather than detaching live state.
         (void)wait();
     }
 
     std::expected<void, sdk_error> enqueue(json_rpc_id id, invocation call) {
-        return enqueue(std::move(id), std::nullopt, std::move(call));
+        return enqueue(std::move(id), std::nullopt, std::nullopt, std::move(call));
     }
 
     std::expected<void, sdk_error> enqueue(json_rpc_id id,
                                            std::optional<progress_token> progress,
                                            invocation call) {
-        if (std::holds_alternative<std::nullptr_t>(id) || !call) {
+        return enqueue(std::move(id), std::move(progress), std::nullopt, std::move(call));
+    }
+
+    std::expected<void, sdk_error> enqueue(json_rpc_id id,
+                                           std::optional<progress_token> progress,
+                                           std::optional<std::chrono::steady_clock::time_point> deadline,
+                                           invocation call) {
+        auto key = request_id_key::from(id);
+        if (!key || !call) {
             return std::unexpected(sdk_error{sdk_errc::invalid_state, "Invalid executor invocation"});
         }
-        // Both work construction (including its stop state) and list-node
-        // allocation can throw. Their invocation owners must outlive the lock
-        // scope so capture destructors can re-enter even on failure/rejection.
+        // Construct work (including stop state), list node, and key outside mutex_
+        // so capture destructors can re-enter even on failure/rejection.
         std::list<std::shared_ptr<work>> prepared;
-        prepared.push_back(std::make_shared<work>(std::move(id), std::move(progress), std::move(call)));
-        const auto& prepared_id = prepared.front()->context.id;
+        prepared.push_back(std::make_shared<work>(
+            std::move(*key), std::move(id), std::move(progress), deadline, std::move(call)));
+        const auto key_copy = prepared.front()->key;
         {
             std::lock_guard lock(mutex_);
             if (stopping_) {
                 return std::unexpected(sdk_error{sdk_errc::invalid_state, "Executor admission is closed"});
             }
-            if (active_ && same_request_id(active_->context.id, prepared_id)) {
+            if ((active_ && active_->key == key_copy) || pending_index_.contains(key_copy.view())) {
                 return std::unexpected(sdk_error{sdk_errc::invalid_state, "Duplicate in-flight request ID"});
-            }
-            for (const auto& item : pending_) {
-                if (same_request_id(item->context.id, prepared_id)) {
-                    return std::unexpected(sdk_error{sdk_errc::invalid_state, "Duplicate in-flight request ID"});
-                }
             }
             if (pending_.size() >= max_pending_) {
                 return std::unexpected(sdk_error{sdk_errc::resource_exhausted, "Executor queue is full"});
             }
-            // Equal default allocators make this transfer allocation-free.
+            // Strong exception safety: insert index entry before noexcept splice.
+            pending_index_.emplace(key_copy, prepared.begin());
             pending_.splice(pending_.end(), prepared);
         }
         changed_.notify_one();
@@ -106,23 +93,21 @@ public:
     }
 
     void cancel(const json_rpc_id& id) noexcept {
+        const auto view = request_id_key_view::from(id);
+        if (!view) return;
         std::optional<std::stop_source> active_stop;
         std::list<std::shared_ptr<work>> discarded;
         {
             std::lock_guard lock(mutex_);
-            if (active_ && same_request_id(active_->context.id, id)) {
+            if (active_ && active_->key.view().kind == view->kind &&
+                active_->key.view().number == view->number &&
+                active_->key.view().text == view->text) {
                 active_stop = active_->stop;
-            } else {
-                for (auto entry = pending_.begin(); entry != pending_.end(); ++entry) {
-                    if (same_request_id((*entry)->context.id, id)) {
-                        discarded.splice(discarded.end(), pending_, entry);
-                        break;
-                    }
-                }
+            } else if (const auto it = pending_index_.find(*view); it != pending_index_.end()) {
+                discarded.splice(discarded.end(), pending_, it->second);
+                pending_index_.erase(it);
             }
         }
-        // Stop callbacks and captured-state destructors may re-enter the executor.
-        // Never invoke either while holding its state mutex.
         if (active_stop) active_stop->request_stop();
     }
 
@@ -133,6 +118,7 @@ public:
             std::lock_guard lock(mutex_);
             stopping_ = true;
             discarded.swap(pending_);
+            pending_index_.clear();
             if (active_) active_stop = active_->stop;
         }
         changed_.notify_all();
@@ -158,17 +144,31 @@ public:
         return true;
     }
 
+    [[nodiscard]] std::size_t pending_count() const noexcept {
+        std::lock_guard lock(mutex_);
+        return pending_.size();
+    }
+
 private:
     struct work {
+        request_id_key key;
         std::stop_source stop;
         request_context context;
         invocation call;
 
-        work(json_rpc_id id, std::optional<progress_token> progress, invocation value)
-            : context{std::move(id), stop.get_token(), std::move(progress),
-                      std::nullopt, detail::request_sink_handle::inactive()},
+        work(request_id_key k, json_rpc_id id, std::optional<progress_token> progress,
+             std::optional<std::chrono::steady_clock::time_point> deadline, invocation value)
+            : key(std::move(k)),
+              context{std::move(id), stop.get_token(), std::move(progress),
+                      deadline, detail::request_sink_handle::inactive()},
               call(std::move(value)) {}
     };
+
+    using index_map = std::unordered_map<
+        request_id_key,
+        std::list<std::shared_ptr<work>>::iterator,
+        request_id_key_hash,
+        request_id_key_equal>;
 
     bool on_worker() const noexcept {
         return !finished_ && worker_id_ == std::this_thread::get_id();
@@ -201,12 +201,14 @@ private:
                 if (stopping_) break;
                 current = std::move(pending_.front());
                 pending_.pop_front();
+                if (const auto pit = pending_index_.find(current->key.view()); pit != pending_index_.end()) {
+                    pending_index_.erase(pit);
+                }
                 active_ = current;
             }
             try {
                 current->call(current->context);
             } catch (...) {
-                // User exceptions cannot unwind out of SDK-owned work.
             }
             {
                 std::lock_guard lock(mutex_);
@@ -222,15 +224,72 @@ private:
     }
 
     const std::size_t max_pending_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::mutex join_mutex_;
     std::condition_variable changed_;
     std::list<std::shared_ptr<work>> pending_;
+    index_map pending_index_;
     std::shared_ptr<work> active_;
     bool stopping_;
     bool finished_;
     std::thread::id worker_id_;
     std::thread worker_;
+};
+
+// Adapts owned_executor to the public synapse::executor seam without changing
+// owned_executor's direct-start constructor used by tests/owned_executor.cpp.
+class owned_executor_adapter final : public ::synapse::executor {
+public:
+    explicit owned_executor_adapter(std::size_t max_pending) : max_pending_(max_pending) {}
+
+    std::expected<void, sdk_error> bind_and_start() override {
+        if (bound_.exchange(true, std::memory_order_acq_rel)) {
+            return std::unexpected(sdk_error{sdk_errc::invalid_state, "Executor is already bound"});
+        }
+        if (max_pending_ == 0) {
+            return std::unexpected(sdk_error{sdk_errc::invalid_state, "Invalid executor pending limit"});
+        }
+        try {
+            inner_.emplace(max_pending_);
+            return {};
+        } catch (...) {
+            return std::unexpected(sdk_error{sdk_errc::resource_exhausted, "Cannot start executor worker"});
+        }
+    }
+
+    std::expected<void, sdk_error> enqueue(execution_request req) override {
+        if (!inner_) {
+            return std::unexpected(sdk_error{sdk_errc::invalid_state, "Executor is not started"});
+        }
+        return inner_->enqueue(std::move(req.id), std::move(req.progress), req.deadline, std::move(req.call));
+    }
+
+    void cancel(const json_rpc_id& id) noexcept override {
+        if (inner_) inner_->cancel(id);
+    }
+
+    void stop() noexcept override {
+        if (inner_) inner_->stop();
+    }
+
+    std::expected<void, sdk_error> wait() override {
+        if (!inner_) return {};
+        return inner_->wait();
+    }
+
+    std::expected<bool, sdk_error> wait_for(std::chrono::milliseconds timeout) override {
+        if (!inner_) return true;
+        return inner_->wait_for(timeout);
+    }
+
+    [[nodiscard]] std::size_t pending_count() const noexcept override {
+        return inner_ ? inner_->pending_count() : 0;
+    }
+
+private:
+    std::size_t max_pending_;
+    std::atomic<bool> bound_{false};
+    std::optional<owned_executor> inner_;
 };
 
 } // namespace synapse::detail

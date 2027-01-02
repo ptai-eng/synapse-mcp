@@ -38,6 +38,8 @@ struct registered_tool {
     tool_handler handler;
     compiled_schema validator;
     std::optional<compiled_schema> output_validator;
+    tool_policy policy{};
+    std::shared_ptr<tool_runtime_state> runtime_state;
 };
 
 struct registered_resource {
@@ -169,16 +171,45 @@ template<class Map, class Emit>
 
 } // namespace registry_internal
 
+[[nodiscard]] inline std::expected<void, sdk_error> validate_tool_policy(const tool_policy& policy) {
+    if (policy.max_concurrency.has_value() && *policy.max_concurrency == 0) {
+        return registry_internal::state_err("Invalid tool max_concurrency");
+    }
+    if (policy.concurrency == tool_concurrency::exclusive &&
+        policy.max_concurrency.has_value() && *policy.max_concurrency > 1) {
+        return registry_internal::state_err("Exclusive tool max_concurrency cannot exceed 1");
+    }
+    if (policy.deadline.has_value() && *policy.deadline <= std::chrono::milliseconds::zero()) {
+        return registry_internal::state_err("Invalid tool deadline");
+    }
+    if (policy.rate_limit.has_value()) {
+        if (policy.rate_limit->burst == 0 ||
+            !std::isfinite(policy.rate_limit->requests_per_second) ||
+            policy.rate_limit->requests_per_second <= 0.0) {
+            return registry_internal::state_err("Invalid tool rate limit");
+        }
+    }
+    return {};
+}
+
 inline std::expected<void, sdk_error> apply_tool_upsert(
     registry_snapshot& staged, registry_delta& delta,
     tool descriptor, tool_handler handler, const schema_catalog& catalog,
-    bool replace, std::size_t max_icon_data_bytes) {
+    bool replace, std::size_t max_icon_data_bytes, tool_policy policy = {}) {
+    if (auto valid_policy = validate_tool_policy(policy); !valid_policy) {
+        return valid_policy;
+    }
+    std::shared_ptr<tool_runtime_state> state;
     if (replace) {
-        if (!staged.tools.contains(descriptor.name))
+        const auto existing = staged.tools.find(descriptor.name);
+        if (existing == staged.tools.end())
             return registry_internal::state_err("Tool is not registered");
+        // Preserve runtime_state across replace_tool so active counter spans in-flight calls.
+        state = existing->second->runtime_state;
     } else if (staged.tools.contains(descriptor.name)) {
         return registry_internal::schema_err("Invalid tool descriptor");
     }
+    if (!state) state = std::make_shared<tool_runtime_state>();
     if (!handler || descriptor.name.empty() || !server_policy::valid_text(descriptor.name) ||
         !server_policy::valid_text(descriptor.description) ||
         !valid_optional_text(descriptor.title) ||
@@ -200,7 +231,8 @@ inline std::expected<void, sdk_error> apply_tool_upsert(
     auto key = descriptor.name;
     auto entry = std::make_shared<const registered_tool>(registered_tool{
         std::move(descriptor), std::move(handler),
-        std::move(*validator), std::move(output_validator)
+        std::move(*validator), std::move(output_validator),
+        policy, std::move(state)
     });
     staged.tools.insert_or_assign(std::move(key), std::move(entry));
     delta.tools_changed = true;
@@ -415,7 +447,7 @@ inline std::expected<void, sdk_error> apply_fallback_completion_unregister(regis
     return {};
 }
 
-struct op_upsert_tool { tool descriptor; tool_handler handler; schema_catalog catalog; bool replace; };
+struct op_upsert_tool { tool descriptor; tool_handler handler; schema_catalog catalog; bool replace; tool_policy policy{}; };
 struct op_unregister_tool { std::string name; };
 struct op_upsert_resource { resource descriptor; resource_handler handler; bool replace; };
 struct op_unregister_resource { std::string uri; };
@@ -447,7 +479,7 @@ inline std::expected<void, sdk_error> apply_registry_ops(
             using T = std::decay_t<decltype(item)>;
             if constexpr (std::is_same_v<T, op_upsert_tool>)
                 return apply_tool_upsert(staged, delta, std::move(item.descriptor),
-                    std::move(item.handler), item.catalog, item.replace, max_icon_data_bytes);
+                    std::move(item.handler), item.catalog, item.replace, max_icon_data_bytes, item.policy);
             else if constexpr (std::is_same_v<T, op_unregister_tool>)
                 return apply_tool_unregister(staged, delta, item.name);
             else if constexpr (std::is_same_v<T, op_upsert_resource>)
@@ -512,9 +544,15 @@ inline std::expected<void, sdk_error> apply_registry_ops(
     return capabilities;
 }
 
+struct tool_call_outcome {
+    int rejected_code = 0;
+    std::string_view rejected_reason;
+};
+
 [[nodiscard]] inline response dispatch_tools_call(
     const request& req, const request_context& context,
-    const registry_snapshot& snap, server_policy& policy, const server_options& options) {
+    const registry_snapshot& snap, server_policy& policy, const server_options& options,
+    tool_call_outcome* outcome = nullptr) {
     if (!req.params || !req.params->is_object() || !req.params->contains("name") ||
         !(*req.params)["name"].is_string() ||
         (req.params->contains("arguments") && !(*req.params)["arguments"].is_object()))
@@ -523,13 +561,23 @@ inline std::expected<void, sdk_error> apply_registry_ops(
     if (found == snap.tools.end())
         return registry_internal::rpc_failure(req.id, error_code::invalid_params, "Unknown tool");
     if (!policy.allow(found->first, context)) {
+        if (outcome) { outcome->rejected_code = -32050; outcome->rejected_reason = "access_denied"; }
         auto denied = registry_internal::rpc_failure(req.id, -32050, "Access denied");
         denied.err->data = nlohmann::json{{"reason", "access_denied"}};
         return denied;
     }
-    if (!policy.consume()) {
+    auto admitted = policy.try_admit_tool(found->second->policy, found->second->runtime_state);
+    if (!admitted) {
+        if (admitted.error() == admission_status::concurrency_limit) {
+            if (outcome) { outcome->rejected_code = -32054; outcome->rejected_reason = "concurrency_limit"; }
+            auto capped = registry_internal::rpc_failure(req.id, -32054, "Concurrency limit reached");
+            capped.err->data = nlohmann::json{{"reason", "concurrency_limit"}};
+            return capped;
+        }
+        const std::string_view scope = (admitted.error() == admission_status::tool_rate_limited) ? "tool" : "global";
+        if (outcome) { outcome->rejected_code = -32051; outcome->rejected_reason = "rate_limited"; }
         auto limited = registry_internal::rpc_failure(req.id, -32051, "Rate limited");
-        limited.err->data = nlohmann::json{{"reason", "rate_limited"}};
+        limited.err->data = nlohmann::json{{"reason", "rate_limited"}, {"scope", scope}};
         return limited;
     }
     auto arguments = req.params->value("arguments", nlohmann::json::object());
@@ -726,12 +774,13 @@ inline std::expected<void, sdk_error> apply_registry_ops(
 
 [[nodiscard]] inline response dispatch_snapshot_request(
     const request& req, const request_context& context,
-    const registry_snapshot& snap, server_policy& policy, const server_options& options) {
+    const registry_snapshot& snap, server_policy& policy, const server_options& options,
+    tool_call_outcome* outcome = nullptr) {
     if (req.method == "tools/list")
         return registry_internal::dispatch_list_page(
             req, list_method::tools, "tools", snap.tools, snap.tools_generation, options,
             [](const auto& entry) -> const auto& { return entry.second->descriptor; });
-    if (req.method == "tools/call") return dispatch_tools_call(req, context, snap, policy, options);
+    if (req.method == "tools/call") return dispatch_tools_call(req, context, snap, policy, options, outcome);
     if (req.method == "prompts/list")
         return registry_internal::dispatch_list_page(
             req, list_method::prompts, "prompts", snap.prompts, snap.prompts_generation, options,
@@ -756,11 +805,27 @@ inline std::expected<void, sdk_error> apply_registry_ops(
 class registry_batch {
 public:
     registry_batch& register_tool(tool descriptor, tool_handler handler, schema_catalog catalog = {}) {
-        ops_.emplace_back(detail::op_upsert_tool{std::move(descriptor), std::move(handler), std::move(catalog), false});
+        ops_.emplace_back(detail::op_upsert_tool{std::move(descriptor), std::move(handler), std::move(catalog), false, {}});
+        return *this;
+    }
+    registry_batch& register_tool(tool descriptor, tool_handler handler, tool_policy policy) {
+        ops_.emplace_back(detail::op_upsert_tool{std::move(descriptor), std::move(handler), {}, false, policy});
+        return *this;
+    }
+    registry_batch& register_tool(tool descriptor, tool_handler handler, schema_catalog catalog, tool_policy policy) {
+        ops_.emplace_back(detail::op_upsert_tool{std::move(descriptor), std::move(handler), std::move(catalog), false, policy});
         return *this;
     }
     registry_batch& replace_tool(tool descriptor, tool_handler handler, schema_catalog catalog = {}) {
-        ops_.emplace_back(detail::op_upsert_tool{std::move(descriptor), std::move(handler), std::move(catalog), true});
+        ops_.emplace_back(detail::op_upsert_tool{std::move(descriptor), std::move(handler), std::move(catalog), true, {}});
+        return *this;
+    }
+    registry_batch& replace_tool(tool descriptor, tool_handler handler, tool_policy policy) {
+        ops_.emplace_back(detail::op_upsert_tool{std::move(descriptor), std::move(handler), {}, true, policy});
+        return *this;
+    }
+    registry_batch& replace_tool(tool descriptor, tool_handler handler, schema_catalog catalog, tool_policy policy) {
+        ops_.emplace_back(detail::op_upsert_tool{std::move(descriptor), std::move(handler), std::move(catalog), true, policy});
         return *this;
     }
     registry_batch& unregister_tool(std::string name) {

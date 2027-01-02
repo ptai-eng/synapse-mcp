@@ -28,7 +28,7 @@ inline synapse::icon native_status_icon() {
 inline synapse::server_info native_status_server_info() {
     return synapse::server_info{
         .name = "native-status",
-        .version = "0.6.0",
+        .version = "0.7.0",
         .title = std::string("Synapse Native Status Server"),
         .description = std::string(
             "Reference native C++23 MCP server exposing live application status, "
