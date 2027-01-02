@@ -13,8 +13,11 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace executor_allocation_fault {
@@ -491,4 +494,82 @@ TEST_CASE("M1.executor.destructor_joins", "[M1][executor]") {
         REQUIRE(future.wait_for(2s) == std::future_status::ready);
     }
     REQUIRE(completed == 1);
+}
+
+TEST_CASE("M1.executor.index_growth_and_backward_shift_oracle", "[M1][executor]") {
+    using key_tuple = std::tuple<int, std::uint64_t, std::string>;
+    auto to_tuple = [](const synapse::json_rpc_id& id) -> key_tuple {
+        const auto view = synapse::detail::request_id_key_view::from(id);
+        REQUIRE(view.has_value());
+        return {static_cast<int>(view->kind), view->number, std::string(view->text)};
+    };
+
+    // Exercise max_pending > 64 to cover off-lock table growth and Algorithm R
+    // deletion with cyclic wrap-around against a std::set oracle.
+    for (const std::size_t limit : {std::size_t{1}, std::size_t{4}, std::size_t{80}}) {
+        gate blocked;
+        std::promise<void> started;
+        auto started_future = started.get_future();
+        owned_executor executor(limit);
+        release_on_exit cleanup{blocked};
+
+        REQUIRE(executor.enqueue(number(0), [&](const synapse::request_context&) {
+            started.set_value();
+            blocked.wait();
+        }));
+        REQUIRE(started_future.wait_for(2s) == std::future_status::ready);
+
+        std::set<key_tuple> oracle;
+        std::vector<synapse::json_rpc_id> pending_ids;
+        std::mt19937_64 rng(0x5EED070ULL + limit);
+        const auto ops = limit == 80 ? 600 : 120;
+        for (int step = 1; step <= ops; ++step) {
+            const auto action = rng() % 3;
+            if (action != 0 || pending_ids.empty()) {
+                synapse::json_rpc_id id;
+                const auto kind = rng() % 4;
+                if (kind == 0) id = static_cast<std::int64_t>(step);
+                else if (kind == 1) id = static_cast<std::uint64_t>(step);
+                else if (kind == 2) id = -static_cast<std::int64_t>(step);
+                else id = std::to_string(step);
+                const auto t = to_tuple(id);
+                const bool should_dup = oracle.contains(t) || (step == 0);
+                const bool should_full = pending_ids.size() >= limit;
+                const auto res = executor.enqueue(id, [](const synapse::request_context&) {});
+                if (should_dup) {
+                    REQUIRE_FALSE(res);
+                    REQUIRE(res.error().code == synapse::sdk_errc::invalid_state);
+                } else if (should_full) {
+                    REQUIRE_FALSE(res);
+                    REQUIRE(res.error().code == synapse::sdk_errc::resource_exhausted);
+                } else {
+                    REQUIRE(res);
+                    oracle.insert(t);
+                    pending_ids.push_back(id);
+                }
+            } else {
+                const auto idx = static_cast<std::size_t>(rng() % pending_ids.size());
+                const auto id = pending_ids[idx];
+                // Flip signed/unsigned representation for non-negative ints to check identity parity.
+                synapse::json_rpc_id cancel_id = id;
+                if (const auto* i = std::get_if<std::int64_t>(&id); i && *i >= 0) {
+                    cancel_id = static_cast<std::uint64_t>(*i);
+                }
+                executor.cancel(cancel_id);
+                oracle.erase(to_tuple(id));
+                pending_ids.erase(pending_ids.begin() + static_cast<std::ptrdiff_t>(idx));
+            }
+            REQUIRE(executor.pending_count() == oracle.size());
+        }
+        // Re-verify duplicate detection for every surviving queued entry and edge IDs.
+        for (const auto& id : pending_ids) {
+            const auto dup = executor.enqueue(id, [](const synapse::request_context&) {});
+            REQUIRE_FALSE(dup);
+            REQUIRE(dup.error().code == synapse::sdk_errc::invalid_state);
+        }
+        blocked.release();
+        executor.stop();
+        REQUIRE(executor.wait());
+        REQUIRE(executor.pending_count() == 0);
+    }
 }

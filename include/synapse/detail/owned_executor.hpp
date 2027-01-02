@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -19,9 +20,9 @@
 #include <string>
 #include <system_error>
 #include <thread>
-#include <unordered_map>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace synapse::detail {
 
@@ -37,7 +38,8 @@ public:
     explicit owned_executor(std::size_t max_pending = 16)
         : max_pending_(max_pending), stopping_(max_pending == 0), finished_(max_pending == 0) {
         if (max_pending_ != 0) {
-            pending_index_.reserve((std::min)(max_pending_, std::size_t{64}));
+            const std::size_t initial = (std::min)(max_pending_, std::size_t{64});
+            slots_.resize(next_pow2(initial * 2));
             worker_ = std::thread([this] { run(); });
         }
     }
@@ -66,32 +68,49 @@ public:
                                            std::optional<progress_token> progress,
                                            std::optional<std::chrono::steady_clock::time_point> deadline,
                                            invocation call) {
-        auto key = request_id_key::from(id);
-        if (!key || !call) {
+        if (std::holds_alternative<std::nullptr_t>(id) || !call) {
             return std::unexpected(sdk_error{sdk_errc::invalid_state, "Invalid executor invocation"});
         }
-        // Construct work (including stop state), list node, key, and map node
-        // outside mutex_ so capture destructors can re-enter even on failure/rejection.
+        // Construct work (including stop state) and list node outside mutex_ so
+        // capture destructors can re-enter even on failure/rejection.
+        // For max_pending_ <= 64 the flat open-addressing index is pre-sized in
+        // the constructor, so admission allocates nothing under mutex_.
         std::list<std::shared_ptr<work>> prepared;
         prepared.push_back(std::make_shared<work>(
-            std::move(*key), std::move(id), std::move(progress), deadline, std::move(call)));
-        index_map prepared_index;
-        prepared_index.emplace(prepared.front()->key, prepared.begin());
-        auto index_node = prepared_index.extract(prepared_index.begin());
-        {
-            std::lock_guard lock(mutex_);
-            if (stopping_) {
-                return std::unexpected(sdk_error{sdk_errc::invalid_state, "Executor admission is closed"});
+            std::move(id), std::move(progress), deadline, std::move(call)));
+        const auto view = request_id_key_view::from(prepared.front()->context.id);
+        const std::size_t hash = request_id_key_hash{}(*view);
+        std::vector<index_slot> grown;
+        for (;;) {
+            std::size_t need_capacity = 0;
+            {
+                std::lock_guard lock(mutex_);
+                if (stopping_) {
+                    return std::unexpected(sdk_error{sdk_errc::invalid_state, "Executor admission is closed"});
+                }
+                if ((active_ && same_view(active_->context.id, *view)) || find_slot(*view, hash) != kNoSlot) {
+                    return std::unexpected(sdk_error{sdk_errc::invalid_state, "Duplicate in-flight request ID"});
+                }
+                if (pending_.size() >= max_pending_) {
+                    return std::unexpected(sdk_error{sdk_errc::resource_exhausted, "Executor queue is full"});
+                }
+                if (occupied_ + 1 <= slots_.size() / 2) {
+                    insert_slot(hash, prepared.begin());
+                    pending_.splice(pending_.end(), prepared);
+                    break;
+                }
+                const std::size_t needed = (occupied_ + 1) > (std::numeric_limits<std::size_t>::max)() / 2
+                    ? (std::numeric_limits<std::size_t>::max)()
+                    : (occupied_ + 1) * 2;
+                if (grown.size() / 2 >= occupied_ + 1) {
+                    rehash_with(grown);
+                    insert_slot(hash, prepared.begin());
+                    pending_.splice(pending_.end(), prepared);
+                    break;
+                }
+                need_capacity = next_pow2(needed);
             }
-            if ((active_ && active_->key == index_node.key()) || pending_index_.contains(index_node.key().view())) {
-                return std::unexpected(sdk_error{sdk_errc::invalid_state, "Duplicate in-flight request ID"});
-            }
-            if (pending_.size() >= max_pending_) {
-                return std::unexpected(sdk_error{sdk_errc::resource_exhausted, "Executor queue is full"});
-            }
-            // Strong exception safety: insert pre-allocated node before noexcept splice.
-            pending_index_.insert(std::move(index_node));
-            pending_.splice(pending_.end(), prepared);
+            grown.assign(need_capacity, index_slot{});
         }
         changed_.notify_one();
         return {};
@@ -100,17 +119,17 @@ public:
     void cancel(const json_rpc_id& id) noexcept {
         const auto view = request_id_key_view::from(id);
         if (!view) return;
+        const std::size_t hash = request_id_key_hash{}(*view);
         std::optional<std::stop_source> active_stop;
         std::list<std::shared_ptr<work>> discarded;
         {
             std::lock_guard lock(mutex_);
-            if (active_ && active_->key.view().kind == view->kind &&
-                active_->key.view().number == view->number &&
-                active_->key.view().text == view->text) {
+            if (active_ && same_view(active_->context.id, *view)) {
                 active_stop = active_->stop;
-            } else if (const auto it = pending_index_.find(*view); it != pending_index_.end()) {
-                discarded.splice(discarded.end(), pending_, it->second);
-                pending_index_.erase(it);
+            } else if (const auto slot = find_slot(*view, hash); slot != kNoSlot) {
+                auto entry = slots_[slot].entry;
+                erase_at(slot);
+                discarded.splice(discarded.end(), pending_, entry);
             }
         }
         if (active_stop) active_stop->request_stop();
@@ -123,7 +142,8 @@ public:
             std::lock_guard lock(mutex_);
             stopping_ = true;
             discarded.swap(pending_);
-            pending_index_.clear();
+            slots_.clear();
+            occupied_ = 0;
             if (active_) active_stop = active_->stop;
         }
         changed_.notify_all();
@@ -156,24 +176,98 @@ public:
 
 private:
     struct work {
-        request_id_key key;
         std::stop_source stop;
         request_context context;
         invocation call;
 
-        work(request_id_key k, json_rpc_id id, std::optional<progress_token> progress,
+        work(json_rpc_id id, std::optional<progress_token> progress,
              std::optional<std::chrono::steady_clock::time_point> deadline, invocation value)
-            : key(std::move(k)),
-              context{std::move(id), stop.get_token(), std::move(progress),
+            : context{std::move(id), stop.get_token(), std::move(progress),
                       deadline, detail::request_sink_handle::inactive()},
               call(std::move(value)) {}
     };
 
-    using index_map = std::unordered_map<
-        request_id_key,
-        std::list<std::shared_ptr<work>>::iterator,
-        request_id_key_hash,
-        request_id_key_equal>;
+    // Flat linear-probing index with Knuth Algorithm R backward-shift deletion.
+    // Avoids std::unordered_map debug-proxy bad_alloc hazards (MSVC STL #6597)
+    // and avoids duplicating request_id_key strings while preserving O(1) lookup.
+    struct index_slot {
+        bool occupied = false;
+        std::size_t hash = 0;
+        std::list<std::shared_ptr<work>>::iterator entry;
+    };
+
+    static constexpr std::size_t kNoSlot = (std::numeric_limits<std::size_t>::max)();
+
+    static std::size_t next_pow2(std::size_t target) noexcept {
+        std::size_t value = 2;
+        while (value < target && value <= (std::numeric_limits<std::size_t>::max)() / 2) {
+            value *= 2;
+        }
+        return value;
+    }
+
+    static bool same_view(const json_rpc_id& id, const request_id_key_view& view) noexcept {
+        const auto lhs = request_id_key_view::from(id);
+        return lhs && lhs->kind == view.kind && lhs->number == view.number && lhs->text == view.text;
+    }
+
+    std::size_t find_slot(const request_id_key_view& view, std::size_t hash) const noexcept {
+        if (slots_.empty()) return kNoSlot;
+        const std::size_t mask = slots_.size() - 1;
+        std::size_t index = hash & mask;
+        while (slots_[index].occupied) {
+            if (slots_[index].hash == hash && same_view((*slots_[index].entry)->context.id, view)) {
+                return index;
+            }
+            index = (index + 1) & mask;
+        }
+        return kNoSlot;
+    }
+
+    void insert_slot(std::size_t hash, std::list<std::shared_ptr<work>>::iterator entry) noexcept {
+        const std::size_t mask = slots_.size() - 1;
+        std::size_t index = hash & mask;
+        while (slots_[index].occupied) {
+            index = (index + 1) & mask;
+        }
+        slots_[index].occupied = true;
+        slots_[index].hash = hash;
+        slots_[index].entry = entry;
+        ++occupied_;
+    }
+
+    void erase_at(std::size_t hole) noexcept {
+        const std::size_t mask = slots_.size() - 1;
+        slots_[hole].occupied = false;
+        slots_[hole].entry = {};
+        --occupied_;
+        std::size_t cursor = (hole + 1) & mask;
+        while (slots_[cursor].occupied) {
+            const std::size_t ideal = slots_[cursor].hash & mask;
+            const bool move_back = (hole <= cursor)
+                ? (ideal <= hole || ideal > cursor)
+                : (ideal <= hole && ideal > cursor);
+            if (move_back) {
+                slots_[hole] = slots_[cursor];
+                slots_[cursor].occupied = false;
+                slots_[cursor].entry = {};
+                hole = cursor;
+            }
+            cursor = (cursor + 1) & mask;
+        }
+    }
+
+    void rehash_with(std::vector<index_slot>& buffer) noexcept {
+        slots_.swap(buffer);
+        occupied_ = 0;
+        for (auto& slot : buffer) {
+            if (slot.occupied) {
+                insert_slot(slot.hash, slot.entry);
+                slot.occupied = false;
+                slot.entry = {};
+            }
+        }
+    }
 
     bool on_worker() const noexcept {
         return !finished_ && worker_id_ == std::this_thread::get_id();
@@ -204,11 +298,14 @@ private:
                 std::unique_lock lock(mutex_);
                 changed_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
                 if (stopping_) break;
+                if (const auto view = request_id_key_view::from(pending_.front()->context.id)) {
+                    const std::size_t hash = request_id_key_hash{}(*view);
+                    if (const auto slot = find_slot(*view, hash); slot != kNoSlot) {
+                        erase_at(slot);
+                    }
+                }
                 current = std::move(pending_.front());
                 pending_.pop_front();
-                if (const auto pit = pending_index_.find(current->key.view()); pit != pending_index_.end()) {
-                    pending_index_.erase(pit);
-                }
                 active_ = current;
             }
             try {
@@ -233,7 +330,8 @@ private:
     std::mutex join_mutex_;
     std::condition_variable changed_;
     std::list<std::shared_ptr<work>> pending_;
-    index_map pending_index_;
+    std::vector<index_slot> slots_;
+    std::size_t occupied_ = 0;
     std::shared_ptr<work> active_;
     bool stopping_;
     bool finished_;
