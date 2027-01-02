@@ -55,7 +55,7 @@ TEST_CASE("M1.reference.real_state", "[M1][reference]") {
         return std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(clock_ms.load());
     });
     reference_transport transport;
-    CHECK(synapse::server::server_info{}.version == "0.6.0");
+    CHECK(synapse::server::server_info{}.version == "0.7.0");
     synapse::server server(transport, native_status_server_info(), native_status_server_options());
     REQUIRE(register_native_status(server, state));
     REQUIRE(server.start());
@@ -63,7 +63,7 @@ TEST_CASE("M1.reference.real_state", "[M1][reference]") {
         {"capabilities", json::object()}, {"clientInfo", {{"name", "test"}, {"version", "1"}}}});
     const auto& init_result = initialized.at("result");
     REQUIRE(init_result.at("serverInfo").at("name") == "native-status");
-    REQUIRE(init_result.at("serverInfo").at("version") == "0.6.0");
+    REQUIRE(init_result.at("serverInfo").at("version") == "0.7.0");
     CHECK(init_result.at("serverInfo").at("title") == "Synapse Native Status Server");
     CHECK(init_result.at("serverInfo").at("websiteUrl") == "https://github.com/ptai-eng/synapse-mcp");
     REQUIRE(init_result.at("serverInfo").at("icons").size() == 1);

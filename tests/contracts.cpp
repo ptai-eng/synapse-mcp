@@ -118,6 +118,21 @@ static_assert(std::is_aggregate_v<synapse::completion_result>);
 static_assert(std::is_aggregate_v<synapse::server_options>);
 static_assert(std::is_aggregate_v<synapse::stdio_options>);
 
+// v0.7.0 aggregate & option invariants (ADR-008).
+static_assert(std::is_aggregate_v<synapse::tool_rate_limit>);
+static_assert(std::is_aggregate_v<synapse::tool_policy>);
+static_assert(std::is_aggregate_v<synapse::execution_request>);
+static_assert(std::is_aggregate_v<synapse::request_started_event>);
+static_assert(std::is_aggregate_v<synapse::request_finished_event>);
+static_assert(std::is_aggregate_v<synapse::notification_event>);
+static_assert(std::is_aggregate_v<synapse::admission_rejected_event>);
+static_assert(std::is_aggregate_v<synapse::registry_updated_event>);
+static_assert(std::is_aggregate_v<synapse::session_closed_event>);
+static_assert(std::is_same_v<decltype(synapse::server_options::executor), std::shared_ptr<synapse::executor>>);
+static_assert(std::is_same_v<decltype(synapse::server_options::observer), std::shared_ptr<synapse::server_observer>>);
+static_assert(std::is_same_v<decltype(synapse::server_options::default_tool_deadline),
+                             std::optional<std::chrono::milliseconds>>);
+
 } // namespace
 
 TEST_CASE("M1.contract.defaults", "[M1][contract]") {
@@ -145,10 +160,13 @@ TEST_CASE("M1.contract.defaults", "[M1][contract]") {
     REQUIRE_FALSE(server.enable_logging);
     REQUIRE(server.default_log_level == synapse::log_level::info);
     REQUIRE(server.max_resource_subscriptions == 256);
+    REQUIRE(server.executor == nullptr);
+    REQUIRE(server.observer == nullptr);
+    REQUIRE(server.default_tool_deadline == std::nullopt);
 
     const synapse::server_info info;
     REQUIRE(info.name == "synapse-mcp-server");
-    REQUIRE(info.version == "0.6.0");
+    REQUIRE(info.version == "0.7.0");
 
     const synapse::request_context ctx{.id = std::int64_t{1}, .stop = {}};
     REQUIRE_FALSE(ctx.stop_requested());

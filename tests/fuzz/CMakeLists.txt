@@ -7,6 +7,7 @@ set(_synapse_fuzz_targets
     uri_template
     cursor_codec
     notification_codec
+    utf8_and_json_convert
 )
 
 foreach(_name IN LISTS _synapse_fuzz_targets)

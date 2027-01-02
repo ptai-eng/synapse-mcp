@@ -36,7 +36,7 @@ from mcp.shared.message import SessionMessage
 
 EXPECTED_REVISION = "2025-11-25"
 EXPECTED_SERVER_NAME = "native-status"
-EXPECTED_SERVER_VERSION = "0.6.0"
+EXPECTED_SERVER_VERSION = "0.7.0"
 EXPECTED_SERVER_TITLE = "Synapse Native Status Server"
 EXPECTED_WEBSITE_URL = "https://github.com/ptai-eng/synapse-mcp"
 EXPECTED_COUNTER_SCOPE = "app.status tool invocations"

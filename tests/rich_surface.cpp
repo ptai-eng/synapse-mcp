@@ -1107,7 +1107,7 @@ TEST_CASE("v050.rich_surface.metadata_icons_server_info_and_instructions", "[v05
         const auto init = transport.initialize_session();
         CHECK_FALSE(init["result"].contains("instructions"));
         const auto& info = init["result"]["serverInfo"];
-        CHECK(info == json{{"name", "synapse-mcp-server"}, {"version", "0.6.0"}});
+        CHECK(info == json{{"name", "synapse-mcp-server"}, {"version", "0.7.0"}});
         server.stop();
         REQUIRE(server.wait());
     }

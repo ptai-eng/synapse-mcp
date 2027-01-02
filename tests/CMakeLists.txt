@@ -198,6 +198,46 @@ add_executable(synapse_tsan_stress_tests tsan_stress.cpp)
 target_link_libraries(synapse_tsan_stress_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
 catch_discover_tests(synapse_tsan_stress_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 60)
 
+add_executable(synapse_executors_tests executors.cpp)
+target_link_libraries(synapse_executors_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_executors_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 30)
+
+add_executable(synapse_tool_policy_tests tool_policies.cpp)
+target_link_libraries(synapse_tool_policy_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+target_compile_definitions(synapse_tool_policy_tests PRIVATE SYNAPSE_DEADLINE_TEST_HOOKS)
+catch_discover_tests(synapse_tool_policy_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 30)
+
+add_executable(synapse_observer_tests observer.cpp)
+target_link_libraries(synapse_observer_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_observer_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 30)
+
+add_executable(synapse_tsan_stress_v070_tests tsan_stress_v070.cpp)
+target_link_libraries(synapse_tsan_stress_v070_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_tsan_stress_v070_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 120)
+
+add_executable(synapse_utf8_oracle_tests utf8_oracle.cpp)
+target_link_libraries(synapse_utf8_oracle_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_utf8_oracle_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 30)
+
+add_executable(synapse_json_convert_oracle_tests json_convert_oracle.cpp)
+target_link_libraries(synapse_json_convert_oracle_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_json_convert_oracle_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 60)
+
+add_executable(synapse_frame_sink_oracle_tests frame_sink_oracle.cpp)
+target_link_libraries(synapse_frame_sink_oracle_tests PRIVATE synapse::mcp Catch2::Catch2WithMain)
+catch_discover_tests(synapse_frame_sink_oracle_tests TEST_PREFIX "synapse." PROPERTIES TIMEOUT 15)
+
+if(TARGET manual_loop_server)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME synapse.v070.example.manual_loop_server
+            COMMAND "${Python3_EXECUTABLE}" -c
+                "import json, subprocess, sys; p = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True); reqs = [{'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'pipe','version':'1'}}}, {'jsonrpc':'2.0','method':'notifications/initialized'}, {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'loop.stats','arguments':{}}}]; p.stdin.write(''.join(json.dumps(r)+'\\n' for r in reqs)); p.stdin.flush(); r1 = json.loads(p.stdout.readline()); r2 = json.loads(p.stdout.readline()); p.stdin.close(); rc = p.wait(timeout=10); assert rc == 0, f'rc={rc} err={p.stderr.read()}'; assert r1['result']['serverInfo']['version'] == '0.7.0', r1; assert int(r2['result']['content'][0]['text']) >= 1, r2"
+                "$<TARGET_FILE:manual_loop_server>")
+        set_tests_properties(synapse.v070.example.manual_loop_server PROPERTIES TIMEOUT 15)
+    endif()
+endif()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/CMakeLists.txt")
     add_subdirectory(fuzz)
 endif()

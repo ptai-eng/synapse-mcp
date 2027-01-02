@@ -132,7 +132,7 @@ if (process.argv[2] === '--wrong-server' || process.argv[2] === '--failed-server
     if (!wrong && !failed) {
       const initResult = reply.message.result;
       assert.equal(initResult.serverInfo?.name, 'native-status');
-      assert.equal(initResult.serverInfo?.version, '0.6.0');
+      assert.equal(initResult.serverInfo?.version, '0.7.0');
       assert.equal(typeof initResult.serverInfo?.title, 'string');
       assert.ok(initResult.serverInfo.title.length > 0);
       assert.ok(Array.isArray(initResult.serverInfo?.icons) && initResult.serverInfo.icons.length >= 1);

@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 const EXPECTED_REVISION = '2025-11-25';
 const EXPECTED_INSPECTOR_VERSION = '2.12.0';
 const EXPECTED_SERVER_NAME = 'native-status';
-const EXPECTED_SERVER_VERSION = '0.6.0';
+const EXPECTED_SERVER_VERSION = '0.7.0';
 const EXPECTED_SERVER_TITLE = 'Synapse Native Status Server';
 const EXPECTED_WEBSITE_URL = 'https://github.com/ptai-eng/synapse-mcp';
 const EXPECTED_COUNTER_SCOPE = 'app.status tool invocations';

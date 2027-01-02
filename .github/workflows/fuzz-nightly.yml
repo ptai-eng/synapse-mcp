@@ -21,6 +21,7 @@ on:
           - uri_template
           - cursor_codec
           - notification_codec
+          - utf8_and_json_convert
 
 permissions:
   contents: read
@@ -63,7 +64,7 @@ jobs:
             -DSYNAPSE_MCP_BUILD_FUZZERS=ON \
             2>&1 | tee build/fuzz-nightly/logs/configure.log
           cmake --build build/fuzz-nightly/build \
-            --target synapse_fuzz_stdio_framing synapse_fuzz_message_decoder synapse_fuzz_uri_validator synapse_fuzz_uri_template synapse_fuzz_cursor_codec synapse_fuzz_notification_codec \
+            --target synapse_fuzz_stdio_framing synapse_fuzz_message_decoder synapse_fuzz_uri_validator synapse_fuzz_uri_template synapse_fuzz_cursor_codec synapse_fuzz_notification_codec synapse_fuzz_utf8_and_json_convert \
             --parallel 2 2>&1 | tee build/fuzz-nightly/logs/build.log
       - name: Run deep fuzzing and retain crash or minimized artifacts
         run: |
@@ -75,9 +76,9 @@ jobs:
 
           case "$FUZZ_TARGET_SELECTION" in
             all)
-              targets=(stdio_framing message_decoder uri_validator uri_template cursor_codec notification_codec)
+              targets=(stdio_framing message_decoder uri_validator uri_template cursor_codec notification_codec utf8_and_json_convert)
               ;;
-            stdio_framing|message_decoder|uri_validator|uri_template|cursor_codec|notification_codec)
+            stdio_framing|message_decoder|uri_validator|uri_template|cursor_codec|notification_codec|utf8_and_json_convert)
               targets=("$FUZZ_TARGET_SELECTION")
               ;;
             *)

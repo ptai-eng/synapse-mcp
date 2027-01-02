@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 
 const EXPECTED_REVISION = '2025-11-25';
 const EXPECTED_SERVER_NAME = 'native-status';
-const EXPECTED_SERVER_VERSION = '0.6.0';
+const EXPECTED_SERVER_VERSION = '0.7.0';
 const EXPECTED_INSPECTOR_VERSION = '2.12.0';
 const EXPECTED_COUNTER_SCOPE = 'app.status tool invocations';
 const EXPECTED_PNG_SIZE = 68;
